@@ -585,6 +585,82 @@ def current_kernel_info(probe: SystemProbe, release: str) -> KernelInfo:
     return KernelInfo(release=release)
 
 
+class ProgressTracker:
+    """Monotonic milestone progress tracker derived from installer log lines."""
+
+    def __init__(self, action: str, total_steps: int) -> None:
+        self.action = action
+        self.total_steps = max(1, total_steps)
+        self.step = 0
+        self.percent = 0
+        self.stage = "Starting..."
+        self._compile_ticks = 0
+
+    def start_step(self, step: int, label: str) -> None:
+        self.step = step
+        self.stage = label
+        base = int(((step - 1) / self.total_steps) * 100)
+        if base > self.percent:
+            self.percent = base
+        if self.percent == 0:
+            self.percent = 5
+
+    def observe(self, line: str) -> bool:
+        """Update progress from a log line. Returns True if milestone pct changed."""
+        prev = self.percent
+        if self.action in ("install", "update"):
+            if "Preflight passed:" in line:
+                self._advance(20, "Preflight passed")
+            elif "Updating crates.io index" in line:
+                self._advance(25, "Updating crate index")
+            elif "Downloading crates" in line or "Downloaded " in line:
+                self._advance(32, "Downloading dependencies")
+            elif line.lstrip().startswith("Compiling "):
+                self._compile_ticks += 1
+                pct = min(58, 35 + self._compile_ticks // 4)
+                self._advance(pct, "Compiling Rust workspace")
+            elif line.lstrip().startswith("Finished "):
+                self._advance(60, "Workspace built")
+            elif "building C fallback" in line or "generate-bindings" in line or "CC [M]" in line:
+                self._advance(68, "Building kernel module")
+            elif "MODPOST" in line or "LD [M]" in line or "BTF [M]" in line:
+                self._advance(75, "Kernel module built")
+            elif "dkms " in line.lower() or "Signing" in line or "Public certificate" in line:
+                self._advance(84, "Installing & signing DKMS module")
+            elif "Reloading predatrix_sense" in line or "Loading predatrix_sense" in line:
+                self._advance(92, "Loading kernel driver")
+            elif "Installed. Binaries updated" in line:
+                self._advance(96, "Finalizing services")
+        elif self.action == "check":
+            if "Preflight passed:" in line:
+                self._advance(95, "Preflight passed")
+        elif self.action in ("uninstall", "uninstall_kernel", "activate_next_boot"):
+            if "dkms remove" in line.lower() or "scheduled for next boot" in line:
+                self._advance(80, "Updating driver configuration")
+
+        if "==> Done." in line or "[dry-run" in line:
+            self._advance(100, "Completed")
+        return self.percent != prev
+
+    def finish(self, rc: int) -> None:
+        if rc == 0:
+            self.percent = 100
+            self.stage = "Completed"
+        else:
+            self.stage = f"Failed (exit {rc})"
+
+    def _advance(self, pct: int, stage: str) -> None:
+        if pct > self.percent:
+            self.percent = pct
+        self.stage = stage
+
+    def render_bar(self, width: int) -> str:
+        bar_w = max(10, min(32, width - 34))
+        filled = round(bar_w * self.percent / 100)
+        bar = "#" * filled + "-" * (bar_w - filled)
+        return f"[{bar}] {self.percent:3d}%  {self.stage}"
+
+
 def run_pipeline(
     cfg: InstallConfig,
     probe: SystemProbe,
@@ -593,8 +669,11 @@ def run_pipeline(
     cancel_check: Callable[[], bool],
     leave_curses: Optional[Callable[[], None]] = None,
     enter_curses: Optional[Callable[[], None]] = None,
+    tracker: Optional[ProgressTracker] = None,
 ) -> tuple[int, list[str], Optional[pathlib.Path]]:
     cmds = build_commands(cfg, source_dir)
+    if tracker is None:
+        tracker = ProgressTracker(cfg.action, len(cmds))
     needs_sudo = any(s for _, _, s in cmds)
     log_path, log_fh = open_log_file()
     captured: list[str] = []
@@ -604,6 +683,7 @@ def run_pipeline(
             captured[-1] = text
         else:
             captured.append(text)
+        tracker.observe(text)
         if log_fh is not None:
             try:
                 log_fh.write(text + "\n")
@@ -617,28 +697,34 @@ def run_pipeline(
         if cfg.dry_run:
             record(f"[dry-run] Hardware: {probe.sys_vendor} {probe.product_name} (supported={probe.hardware_supported})", False)
             for idx, (label, argv, _) in enumerate(cmds, 1):
+                tracker.start_step(idx, label)
                 record(f"[dry-run {idx}/{len(cmds)}] {label}: {' '.join(argv)}", False)
+            tracker.finish(0)
             return 0, captured, log_path
 
         if needs_sudo:
             sudo_session = ensure_sudo(True, leave_curses, enter_curses)
             if sudo_session is None:
+                tracker.finish(1)
                 record("[error] sudo authentication failed or was cancelled.", False)
                 return 1, captured, log_path
 
         extra_env = sudo_session.env() if sudo_session else {}
         for idx, (label, argv, _) in enumerate(cmds, 1):
+            tracker.start_step(idx, label)
             record(f"==> [{idx}/{len(cmds)}] {label}", False)
             if cfg.verbose:
                 record(f"$ {' '.join(argv)}", False)
             rc = stream_process(argv, source_dir, record, cancel_check, extra_env=extra_env)
             if rc != 0:
+                tracker.finish(rc)
                 for hint in diagnose_failure(captured, rc, cfg, probe):
                     record(f"[hint] {hint}", False)
                 if log_path:
                     record(f"[log] Saved to: {log_path}", False)
                 return rc, captured, log_path
 
+        tracker.finish(0)
         record("==> Done.", False)
         if cfg.mode == "kernel" and cfg.action in ("install", "update") and probe.active_wmi_driver == "acer_wmi":
             record("[note] Reboot once to switch from stock acer_wmi to predatrix_sense.", False)
@@ -738,13 +824,24 @@ def run_plain_interactive(cfg: InstallConfig, source_dir: pathlib.Path, probe: S
         if choice in ("1", "2", "3", "4"):
             cfg.action = {"1": "install", "2": "update", "3": "check", "4": "uninstall"}[choice]
             cancelled = False
+            tracker = ProgressTracker(cfg.action, len(build_commands(cfg, source_dir)))
+            last_shown_pct = -1
+
+            def plain_emit(line: str, _r: bool) -> None:
+                nonlocal last_shown_pct
+                print(line, flush=True)
+                if tracker.percent != last_shown_pct and (tracker.percent in (20, 60, 75, 84, 92, 100) or tracker.percent - last_shown_pct >= 15):
+                    last_shown_pct = tracker.percent
+                    print(f"  {tracker.render_bar(72)}", flush=True)
+
             try:
                 rc, _, _ = run_pipeline(
                     cfg,
                     probe,
                     source_dir,
-                    lambda line, _r: print(line, flush=True),
+                    plain_emit,
                     lambda: cancelled,
+                    tracker=tracker,
                 )
             except KeyboardInterrupt:
                 cancelled = True
@@ -812,6 +909,7 @@ def run_curses_tui(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemPr
         log_scroll = 0
         last_rc: Optional[int] = None
         logs: list[str] = []
+        active_tracker: Optional[ProgressTracker] = None
 
         def current_rows() -> list[tuple[str, str, str]]:
             if not show_advanced:
@@ -839,11 +937,13 @@ def run_curses_tui(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemPr
             ]
 
         def execute_action(action_name: str) -> None:
-            nonlocal last_rc, log_scroll, probe, running_view
+            nonlocal last_rc, log_scroll, probe, running_view, active_tracker
             cfg.action = action_name
             logs.clear()
             log_scroll = 0
+            last_rc = None
             running_view = True
+            active_tracker = ProgressTracker(action_name, len(build_commands(cfg, source_dir)))
             cancelled = False
 
             def emit(line: str, replace_last: bool) -> None:
@@ -866,7 +966,7 @@ def run_curses_tui(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemPr
                 stdscr.refresh()  # type: ignore[attr-defined]
 
             last_rc, _, _ = run_pipeline(
-                cfg, probe, source_dir, emit, lambda: cancelled, leave_c, enter_c
+                cfg, probe, source_dir, emit, lambda: cancelled, leave_c, enter_c, tracker=active_tracker
             )
             probe = probe_system("/", shutil.which)
             draw()
@@ -886,11 +986,16 @@ def run_curses_tui(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemPr
             if full_log or running_view:
                 header = " Installation Progress (PgUp/PgDn scroll, Enter/Esc back) " if not full_log else " Full Log (L back, PgUp/PgDn scroll) "
                 safe_addstr(stdscr, 2, 1, header, c_hdr)
-                view_h = max(1, h - 5)
+                log_start_row = 3
+                if active_tracker is not None and not full_log:
+                    bar_attr = c_ok if last_rc == 0 else (c_err if last_rc is not None else c_hdr)
+                    safe_addstr(stdscr, 3, 2, active_tracker.render_bar(w - 4), bar_attr)
+                    log_start_row = 5
+                view_h = max(1, h - log_start_row - 2)
                 start = max(0, len(logs) - view_h - log_scroll)
                 for row, line in enumerate(logs[start : start + view_h]):
                     attr = c_err if ("[hint]" in line or "[error]" in line) else (c_ok if ("==> Done." in line or "[note]" in line) else 0)
-                    safe_addstr(stdscr, 3 + row, 2, line, attr)
+                    safe_addstr(stdscr, log_start_row + row, 2, line, attr)
                 if last_rc is None:
                     footer = " Running... Press C to cancel "
                 elif last_rc == 0:

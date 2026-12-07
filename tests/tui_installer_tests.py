@@ -99,6 +99,28 @@ def test_probe_and_commands():
         assert any("Hardware mismatch" in h for h in hints_hw)
         hints_cargo = tui.diagnose_failure(["error: failed to open `/home/u/.cargo/registry/cache/foo.crate`: Permission denied"], 101, cfg, probe)
         assert any("chown" in h for h in hints_cargo)
+
+        # Progress tracker monotonicity & bar rendering
+        tr = tui.ProgressTracker("install", 1)
+        tr.start_step(1, "Install PredatorSense")
+        assert tr.percent == 5
+        for sample in (
+            "Preflight passed: kernel (auto)",
+            "    Updating crates.io index",
+            "   Compiling predator-core v0.6.1",
+            "    Finished `release` profile",
+            "Note: Kernel 7.3.4 building C fallback module",
+            "  MODPOST Module.symvers",
+            "dkms install --force -m predatrix_sense",
+            "Reloading predatrix_sense kernel module...",
+            "==> Done.",
+        ):
+            prev = tr.percent
+            tr.observe(sample)
+            assert tr.percent >= prev
+        assert tr.percent == 100
+        bar = tr.render_bar(80)
+        assert "100%" in bar and "#" in bar
     print("Probe, command builder, and error diagnosis unit tests passed.")
 
 
@@ -207,6 +229,7 @@ def test_pty_modes():
     assert rc == 0, f"TERM=dumb exited {rc}: {out}"
     assert "PredatorSense Setup" in out
     assert "[dry-run]" in out
+    assert "100%" in out and "#" in out
     assert "\x1b[?1049h" not in out, "Dumb terminal must not receive alternate-screen ANSI escapes"
 
     # B. Tiny terminal (40x12) auto-falls back to plain mode cleanly
