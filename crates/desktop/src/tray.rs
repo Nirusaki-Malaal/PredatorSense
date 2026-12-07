@@ -80,7 +80,7 @@ fn main() {
             }
         }
         Err(e) => {
-            eprintln!("Tray unavailable: {e}. Your desktop needs StatusNotifierItem support (GNOME: AppIndicator extension).");
+            eprintln!("StatusNotifierItem tray unavailable: {e}");
             std::process::exit(1);
         }
     }

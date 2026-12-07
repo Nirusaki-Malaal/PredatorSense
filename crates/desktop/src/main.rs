@@ -97,7 +97,7 @@ fn build(app: &gtk::Application) {
     stack.set_transition_duration(120);
     stack.set_hexpand(true);
     stack.set_vexpand(true);
-    let feedback = label("Connecting to Predator Sense…", "status");
+    let feedback = label("Connecting…", "status");
     feedback.set_wrap(true);
     feedback.set_hexpand(true);
     feedback.set_selectable(true);
@@ -219,9 +219,9 @@ fn build(app: &gtk::Application) {
                         } else if !completion.background {
                             feedback.set_text("Settings applied.");
                         } else if feedback.text().starts_with("Connecting")
-                            || feedback.text().starts_with("Daemon unavailable")
+                            || feedback.text().starts_with("Daemon offline")
                         {
-                            feedback.set_text("Ready. Settings are saved automatically.");
+                            feedback.set_text("Ready.");
                         }
                     }
                 }
@@ -232,7 +232,7 @@ fn build(app: &gtk::Application) {
                     badge.set_text("DAEMON OFFLINE");
                     badge.remove_css_class("connected");
                     feedback.set_text(&format!(
-                        "Daemon unavailable: {error}. Start predator-sense.service."
+                        "Daemon offline ({error}); start predator-sense.service."
                     ));
                 }
             }
@@ -268,17 +268,17 @@ fn build(app: &gtk::Application) {
     }
 }
 fn diagnostics(client: &Client) -> gtk::Box {
-    let page = client::page("Diagnostics", "A focused build for your Predator PHN16-71.");
-    let card = client::card(
-        "Hardware event path",
-        "The physical mode button reaches the driver through the Embedded Controller.",
+    let page = client::page(
+        "Diagnostics",
+        "ACPI EC interrupt state and preference recovery",
     );
+    let card = client::card("EC GPE 0x6E", "Interrupt path for physical mode-key events");
     let state = std::fs::read_to_string("/sys/firmware/acpi/interrupts/gpe6E")
         .unwrap_or_else(|_| "EC interrupt state unavailable".into());
     let text = label(&format!("EC interrupt 0x6E: {}", state.trim()), "muted");
     text.set_wrap(true);
     card.append(&text);
-    let note = label("Disabling the EC interrupt blocks mode-button events. Avoid wakeup workarounds that disable GPE 0x6E on this laptop.", "muted");
+    let note = label("Requires GPE 0x6E enabled and unmasked.", "muted");
     note.set_wrap(true);
     card.append(&note);
     page.append(&card);

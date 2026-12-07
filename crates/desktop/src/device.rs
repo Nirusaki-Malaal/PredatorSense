@@ -16,9 +16,9 @@ impl Device {
     pub fn new(client: &Client) -> Self {
         let widget = client::page(
             "Device",
-            "Battery, display, USB charging and keyboard timeout controls.",
+            "Battery, display, USB power, and backlight timeout",
         );
-        let settings = client::card("Everyday settings", "Small adjustments for your laptop.");
+        let settings = client::card("Hardware controls", "Firmware and EC feature toggles");
         widget.append(&settings);
         let syncing = Rc::new(Cell::new(false));
         let mut switches = Vec::new();
@@ -54,12 +54,9 @@ impl Device {
         let connection = client.clone();
         usb_apply
             .connect_clicked(move |_| connection.set("usb_charging", selector.selected() * 10));
-        let calibration = client::card(
-            "Battery calibration",
-            "Run only when the battery charge estimate needs correcting.",
-        );
+        let calibration = client::card("Battery calibration", "Recalibrates battery charge gauge");
         let note = gtk::Label::new(Some(
-            "Calibration fully charges and discharges the battery. Keep AC power connected.",
+            "Full charge/discharge cycle; requires AC power connected.",
         ));
         note.set_xalign(0.0);
         note.set_wrap(true);

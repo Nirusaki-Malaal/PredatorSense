@@ -42,7 +42,7 @@ impl Keyboard {
     pub fn new(client: &Client) -> Self {
         let widget = client::page(
             "Keyboard lighting",
-            "Choose a mode, preview your colours, then apply them to your keyboard.",
+            "4-zone RGB lighting and hardware effects",
         );
         let state = Rc::new(RefCell::new(Lighting::default()));
         let target =
@@ -68,13 +68,10 @@ impl Keyboard {
         toolbar.append(&mode_column);
         toolbar.append(&apply);
         widget.append(&toolbar);
-        let hero = client::card(
-            "Live preview",
-            "Click a key to select its zone. The PHN16-71 controls four lighting zones.",
-        );
+        let hero = client::card("Live preview", "Click a key to select Zone 1–4");
         hero.append(&preview);
         let preview_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let hint = note("Animations are an approximation of the firmware effect.");
+        let hint = note("Preview approximates hardware firmware output.");
         hint.set_hexpand(true);
         let play = gtk::ToggleButton::with_label("Pause preview");
         play.set_active(true);
@@ -84,7 +81,7 @@ impl Keyboard {
         widget.append(&hero);
         let settings = client::card(
             "Effect settings",
-            "Brightness applies to both effects and four-zone colours.",
+            "Global brightness; speed and direction apply to effects",
         );
         let brightness = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
         brightness.set_value(100.0);
@@ -98,10 +95,7 @@ impl Keyboard {
         client::labeled(&effect_options, "Direction", &direction);
         settings.append(&effect_options);
         widget.append(&settings);
-        let palette = client::card(
-            "Colour palette",
-            "Pick a swatch, open a colour picker, or enter a six-digit HEX colour.",
-        );
+        let palette = client::card("Colour palette", "Swatches, colour picker, or 6-digit hex");
         client::labeled(&palette, "Apply palette colour to", &target);
         let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         palette.append(&swatches);
@@ -181,8 +175,7 @@ impl Keyboard {
             }
         });
         palette.append(&bottom_apply);
-        let capability =
-            note("Static colour uses Zone 1. Neon and Rainbow wave generate their own spectrum.");
+        let capability = note("Static uses Zone 1; Neon and Rainbow wave use firmware spectrum.");
         palette.append(&capability);
         widget.append(&palette);
         for value in [

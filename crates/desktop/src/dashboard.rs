@@ -26,7 +26,7 @@ fn value(value: Option<f64>, suffix: &str) -> String {
 }
 impl Dashboard {
     pub fn new(client: &Client) -> Self {
-        let widget = client::page("Overview", "Your Predator, at a glance.");
+        let widget = client::page("Overview", "System telemetry and thermal history");
         let grid = gtk::Grid::builder()
             .column_spacing(16)
             .row_spacing(16)
@@ -91,9 +91,7 @@ impl Dashboard {
         let chart = client::card("Thermal history", "CPU · teal     GPU · violet");
         chart.append(&graph);
         widget.append(&chart);
-        widget.append(&gtk::Label::new(Some(
-            "Temperature history · CPU in teal · GPU in violet · 60 samples",
-        )));
+        widget.append(&gtk::Label::new(Some("60-sample window (2 s interval).")));
         let modes = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         for (title, feature, value) in [
             ("Automatic fans", "fan_speed", "0,0"),

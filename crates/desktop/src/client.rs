@@ -63,8 +63,7 @@ impl Client {
                 if background {
                     self.status_pending.store(false, Ordering::Release);
                 } else {
-                    self.feedback
-                        .set_text("An operation is pending. Please wait.");
+                    self.feedback.set_text("Request pending.");
                 }
             }
         }
@@ -88,11 +87,13 @@ pub fn page(title: &str, description: &str) -> gtk::Box {
     heading.add_css_class("page-title");
     heading.set_xalign(0.0);
     page.append(&heading);
-    let subtitle = gtk::Label::new(Some(description));
-    subtitle.set_wrap(true);
-    subtitle.set_xalign(0.0);
-    subtitle.add_css_class("muted");
-    page.append(&subtitle);
+    if !description.is_empty() {
+        let subtitle = gtk::Label::new(Some(description));
+        subtitle.set_wrap(true);
+        subtitle.set_xalign(0.0);
+        subtitle.add_css_class("muted");
+        page.append(&subtitle);
+    }
     page
 }
 pub fn card(title: &str, description: &str) -> gtk::Box {

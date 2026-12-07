@@ -21,16 +21,10 @@ pub struct Performance {
 }
 impl Performance {
     pub fn new(client: &Client) -> Self {
-        let widget = client::page(
-            "Power & performance",
-            "Choose a power profile and tune CPU and GPU cooling.",
-        );
+        let widget = client::page("Power & performance", "Power profiles and fan curves");
         let profile = gtk::DropDown::from_strings(&[]);
         profile.set_hexpand(true);
-        let profile_card = client::card(
-            "Power profile",
-            "Profiles are remembered separately for AC and battery power.",
-        );
+        let profile_card = client::card("Power profile", "Stored separately for AC and battery");
         widget.append(&profile_card);
         client::labeled(&profile_card, "Thermal profile", &profile);
         let choices = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -45,7 +39,7 @@ impl Performance {
                 connection.set("profile", profile);
             }
         });
-        let fans = client::card("Fan control", "Balance acoustic comfort and cooling.");
+        let fans = client::card("Fan control", "Manual duty cycle or automatic control");
         let shortcuts = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         for (label, value) in [("Automatic", "0,0"), ("Maximum", "100,100")] {
             let button = gtk::Button::with_label(label);
@@ -73,16 +67,14 @@ impl Performance {
                 ),
             )
         });
-        let note = gtk::Label::new(Some(
-            "0 keeps that fan under automatic control. CPU and GPU can be configured separately.",
-        ));
+        let note = gtk::Label::new(Some("0% = automatic firmware control."));
         note.set_wrap(true);
         note.set_xalign(0.0);
         fans.append(&note);
         widget.append(&fans);
         let curve_controls = client::card(
             "Temperature curve",
-            "Control how cooling responds to rising temperatures.",
+            "Target fan duty cycle vs. sensor temperature",
         );
         let curve_profile = gtk::DropDown::from_strings(&["Conservative", "Aggressive", "Custom"]);
         client::labeled(&curve_controls, "Fan curve", &curve_profile);
