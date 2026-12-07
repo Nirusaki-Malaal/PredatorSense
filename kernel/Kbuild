@@ -1,3 +1,15 @@
 # Kbuild reads this file inside the target kernel build. DKMS invokes Makefile.
 obj-m := predatrix_sense.o
+ifeq ($(PREDATOR_USE_C),1)
+predatrix_sense-y := c/driver.o c/events.o c/gaming.o c/policy.o c/resources.o c/sysfs.o c/transport.o
+else ifeq ($(PREDATOR_USE_C),0)
 predatrix_sense-y := driver.o
+else ifeq ($(CONFIG_RUST),y)
+ifneq ($(wildcard $(objtree)/rust/libkernel.rmeta),)
+predatrix_sense-y := driver.o
+else
+predatrix_sense-y := c/driver.o c/events.o c/gaming.o c/policy.o c/resources.o c/sysfs.o c/transport.o
+endif
+else
+predatrix_sense-y := c/driver.o c/events.o c/gaming.o c/policy.o c/resources.o c/sysfs.o c/transport.o
+endif

@@ -41,8 +41,10 @@ jobs:
       - name: Cargo test
         run: cargo test --workspace --locked
 
-      - name: Validate thermal policy & parity
+      - name: Validate thermal policy, parity & C fallback module
         run: |
           python3 tests/kernel_pure.py
           python3 tests/policy_parity.py
           python3 tests/turbo_policy.py
+          python3 tests/c_module_tests.py
+          python3 tests/tui_installer_tests.py
