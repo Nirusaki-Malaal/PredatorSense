@@ -293,6 +293,8 @@ def diagnose_failure(lines: list[str], rc: int, cfg: InstallConfig, probe: Syste
         hints.append("Run without sudo; the installer will ask for your password only when needed.")
     elif "Secure Boot" in joined or "MOK" in joined:
         hints.append("Secure Boot MOK enrollment is needed. Run the printed 'sudo mokutil --import ...' command and reboot.")
+    elif ".cargo" in joined and "Permission denied" in joined:
+        hints.append('~/.cargo contains non-writable (likely root-owned) directories. Fix with: sudo chown -R "$USER:$USER" ~/.cargo')
     elif "sudo:" in joined or "password" in joined.lower() or "Authentication failure" in joined:
         hints.append("sudo password check failed or was cancelled.")
     elif "systemd" in joined.lower() and "requires systemd" in joined.lower():

@@ -97,6 +97,8 @@ def test_probe_and_commands():
         assert any("portable C fallback" in h for h in hints_rust)
         hints_hw = tui.diagnose_failure(["PredatorSense supports only Acer Predator PHN16-71."], 1, cfg, probe_bad)
         assert any("Hardware mismatch" in h for h in hints_hw)
+        hints_cargo = tui.diagnose_failure(["error: failed to open `/home/u/.cargo/registry/cache/foo.crate`: Permission denied"], 101, cfg, probe)
+        assert any("chown" in h for h in hints_cargo)
     print("Probe, command builder, and error diagnosis unit tests passed.")
 
 

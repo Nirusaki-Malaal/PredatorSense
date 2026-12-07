@@ -68,6 +68,20 @@ done
 if ! pkg-config --atleast-version=4.10 gtk4 2>/dev/null; then echo 'GTK 4.10 or newer development files are required.' >&2; missing=1; fi
 [[ -d /run/systemd/system ]] || { echo 'This installer requires systemd.' >&2; missing=1; }
 bindgen=${BINDGEN:-}
+ensure_writable_cargo_home() {
+    local cargo_home=${CARGO_HOME:-$HOME/.cargo}
+    local sub check_dir
+    for sub in "" "registry" "registry/cache" "registry/src" "git"; do
+        check_dir=$cargo_home${sub:+/$sub}
+        if [[ -e "$check_dir" && ! -w "$check_dir" ]] || { [[ -d "$check_dir" ]] && find "$check_dir" -maxdepth 2 ! -writable -print -quit 2>/dev/null | grep -q .; }; then
+            cargo_home=${XDG_CACHE_HOME:-$HOME/.cache}/predator-sense/cargo
+            mkdir -p "$cargo_home"
+            export CARGO_HOME="$cargo_home"
+            echo "Note: $HOME/.cargo contains non-writable entries; using $CARGO_HOME"
+            return 0
+        fi
+    done
+}
 if [[ "$mode" == kernel ]]; then
     for tool in dkms openssl modinfo; do
         if ! command -v "$tool" >/dev/null; then echo "Missing: $tool" >&2; missing=1; fi
@@ -98,6 +112,7 @@ if [[ "$mode" == kernel ]]; then
                 fi
             fi
             if [[ -z "$bindgen" && "$install_deps" == 1 && "$check" == 0 && "$missing" == 0 ]]; then
+                ensure_writable_cargo_home
                 tools_dir=${XDG_CACHE_HOME:-$HOME/.cache}/predator-sense/tools
                 cargo install bindgen-cli --version 0.73.2 --locked --root "$tools_dir"
                 bindgen=$tools_dir/bin/bindgen
@@ -111,6 +126,7 @@ if ((missing)); then echo 'Preflight failed. No build or installation was attemp
 printf 'Preflight passed: %s (%s), kernel %s, GTK %s\n' "$mode" "$backend" "$kernel" "$(pkg-config --modversion gtk4)"
 ((check)) && exit 0
 ((EUID!=0)) || { echo 'Run as a regular user so Cargo dependencies are not built as root.' >&2; exit 1; }
+ensure_writable_cargo_home
 cargo build --manifest-path "$source_dir/Cargo.toml" --workspace --release --locked
 if [[ "$mode" == kernel ]]; then BINDGEN="$bindgen" "$source_dir/scripts/build-kernel.sh" "$kernel" "$backend"; fi
 run_sudo bash "$source_dir/scripts/install-system.sh" "$source_dir" "$mode" "$(id -un)" "$kernel" "$bindgen" "$backend" "$activate_next_boot" "$cycle_mode_key"
