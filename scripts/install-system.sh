@@ -8,8 +8,12 @@ mode=${2:?Mode required}
 account=${3:?User required}
 kernel=${4:?Kernel required}
 bindgen=${5:-}
+backend=${6:-${PREDATOR_KERNEL_BACKEND:-auto}}
+activate_next_boot=${7:-0}
+cycle_mode_key=${8:-1}
 [[ "$mode" == userspace || "$mode" == kernel ]] || exit 2
 [[ "$kernel" =~ ^[[:alnum:]_.+-]+$ ]] || exit 2
+[[ "$backend" == auto || "$backend" == rust || "$backend" == c ]] || exit 2
 getent passwd "$account" >/dev/null
 version=0.6.1
 state_dir=/var/lib/predator-sense
@@ -25,10 +29,12 @@ backup() {
 if [[ "$mode" == kernel ]]; then
     dkms_version=$(dkms --version)
     [[ "$dkms_version" =~ dkms-([3-9]|[1-9][0-9]+)\. ]] || { echo 'DKMS 3 or newer is required.' >&2; exit 1; }
-    [[ -x "$bindgen" ]] || { echo 'Missing bindgen executable.' >&2; exit 1; }
-    install -d /usr/local/lib/predator-sense
-    if ! cmp -s "$bindgen" /usr/local/lib/predator-sense/bindgen; then
-        install -m 755 "$bindgen" /usr/local/lib/predator-sense/bindgen
+    if [[ "$backend" == rust || ( "$backend" == auto && -f "/lib/modules/$kernel/build/rust/libkernel.rmeta" ) ]]; then
+        [[ -x "$bindgen" ]] || { echo 'Missing bindgen executable.' >&2; exit 1; }
+        install -d /usr/local/lib/predator-sense
+        if ! cmp -s "$bindgen" /usr/local/lib/predator-sense/bindgen; then
+            install -m 755 "$bindgen" /usr/local/lib/predator-sense/bindgen
+        fi
     fi
     signing_report=$(umask 077; dkms generate_mok)
     printf '%s\n' "$signing_report"
@@ -38,8 +44,12 @@ if [[ "$mode" == kernel ]]; then
     if [[ "$key" == /* && -f "$key" ]]; then chmod 600 "$key"; fi
     printf '%s\n' "$cert" > "$state_dir/signing-certificate.path"
     module_source=/usr/src/predatrix_sense-$version
-    install -d -m 755 "$module_source"
+    install -d -m 755 "$module_source" "$module_source/c"
     install -m 644 "$source_dir/kernel/"*.rs "$source_dir/kernel/ffi.h" "$source_dir/kernel/Makefile" "$source_dir/kernel/Kbuild" "$source_dir/kernel/dkms.conf" "$module_source/"
+    install -m 644 "$source_dir/kernel/c/"*.c "$source_dir/kernel/c/"*.h "$module_source/c/"
+    if [[ "$backend" != auto ]]; then
+        sed -i "s|MAKE\[0\]=\"make KVER=\${kernelver}\"|MAKE[0]=\"make KVER=\${kernelver} BACKEND=$backend\"|" "$module_source/dkms.conf"
+    fi
     install -m 755 "$source_dir/scripts/generate-bindings.sh" "$source_dir/tests/abi_check.py" "$module_source/"
     if ! dkms status -m predatrix_sense -v "$version" | grep -q .; then dkms add -m predatrix_sense -v "$version"; fi
     dkms build --force -m predatrix_sense -v "$version" -k "$kernel"
@@ -85,6 +95,13 @@ account_group=$(id -gn "$account")
 install -d -o "$account" -g "$account_group" "$account_home/.config/autostart"
 backup "$account_home/.config/autostart/predator-sense-tray.desktop"
 install -m 644 -o "$account" -g "$account_group" "$source_dir/packaging/predator-sense-tray.desktop" "$account_home/.config/autostart/"
+if [[ "$mode" == kernel ]]; then
+    install -d /etc/modprobe.d
+    cat > /etc/modprobe.d/predator-sense-options.conf <<OPTS
+# Managed by Predator Sense
+options predatrix_sense cycle_gaming_thermal_profile=$cycle_mode_key
+OPTS
+fi
 if [[ "$mode" == kernel && "$kernel" == "$(uname -r)" ]]; then
     if lsmod | grep -q '^predatrix_sense\b'; then
         echo "Reloading predatrix_sense kernel module..."
@@ -94,6 +111,9 @@ if [[ "$mode" == kernel && "$kernel" == "$(uname -r)" ]]; then
         echo "Loading predatrix_sense kernel module..."
         modprobe predatrix_sense 2>/dev/null || true
     fi
+fi
+if [[ "$mode" == kernel && "$activate_next_boot" == 1 ]]; then
+    bash "$source_dir/scripts/activate-kernel.sh" --next-boot || true
 fi
 systemctl daemon-reload
 systemctl enable --now predator-sense.service

@@ -8,6 +8,8 @@ action=""
 install_deps=0
 userspace_only=0
 check_only=0
+plain_tui=0
+tui_mode=0
 kernel_target=$(uname -r)
 
 # Parse CLI arguments
@@ -19,6 +21,8 @@ while [ $# -gt 0 ]; do
         --check) check_only=1; action="check" ;;
         --install-deps) install_deps=1 ;;
         --userspace-only) userspace_only=1 ;;
+        --tui) tui_mode=1; action="tui" ;;
+        --plain|--no-tui) plain_tui=1 ;;
         --kernel-release)
             shift
             if [ $# -gt 0 ]; then kernel_target="$1"; fi
@@ -29,7 +33,7 @@ PredatorSense Universal All-In-One Control Script
 Target Hardware: Acer Predator Helios Neo 16 (PHN16-71)
 
 Usage:
-  Interactive Menu:
+  Interactive TUI / Menu:
     curl -fsSL https://raw.githubusercontent.com/Nirusaki-Malaal/PredatorSense/main/bootstrap.sh | sh
 
   Direct Commands:
@@ -38,6 +42,8 @@ Usage:
     curl -fsSL https://raw.githubusercontent.com/Nirusaki-Malaal/PredatorSense/main/bootstrap.sh | sh -s -- --uninstall
 
 Options:
+  --tui                 Launch full-screen Python TUI (auto-selected when interactive)
+  --plain, --no-tui     Force dumb-terminal plain interactive mode
   --install-deps        Automatically install toolchain & system build dependencies
   --userspace-only      Build/install daemon, tray and GTK studio (skips DKMS kernel module)
   --check               Perform read-only preflight hardware and dependency check
@@ -63,9 +69,12 @@ if [ "$vendor" != "Acer" ] || [ "$product" != "Predator PHN16-71" ]; then
     exit 1
 fi
 
-# Interactive menu if no action was passed via flags
+# Interactive TUI / menu if no action was passed via flags
 if [ -z "$action" ]; then
-    if [ -c /dev/tty ]; then
+    if [ -c /dev/tty ] && command -v python3 >/dev/null 2>&1; then
+        tui_mode=1
+        action="tui"
+    elif [ -c /dev/tty ]; then
         cat <<'MENU'
 ========================================================================
      PredatorSense Control Suite - Acer Predator Helios Neo 16
@@ -101,6 +110,25 @@ elif [ -n "${0:-}" ] && [ -f "$0" ]; then
 fi
 
 # Quick uninstall path if local uninstaller exists
+if [ "$action" = "tui" ]; then
+    if command -v python3 >/dev/null 2>&1 && [ -f "$src_dir/scripts/tui-installer.py" ]; then
+        tui_flags=""
+        if [ "$plain_tui" -eq 1 ]; then tui_flags="$tui_flags --plain"; fi
+        if [ "$install_deps" -eq 1 ]; then tui_flags="$tui_flags --install-deps"; fi
+        if [ "$userspace_only" -eq 1 ]; then tui_flags="$tui_flags --mode userspace"; fi
+        if [ -n "$kernel_target" ]; then tui_flags="$tui_flags --kernel-release $kernel_target"; fi
+        if [ -c /dev/tty ]; then
+            # shellcheck disable=SC2086
+            python3 "$src_dir/scripts/tui-installer.py" --source-dir "$src_dir" $tui_flags </dev/tty
+        else
+            # shellcheck disable=SC2086
+            python3 "$src_dir/scripts/tui-installer.py" --source-dir "$src_dir" $tui_flags
+        fi
+        exit $?
+    fi
+    action="install"
+fi
+
 if [ "$action" = "uninstall" ]; then
     if [ -n "$script_dir" ] && [ -f "$script_dir/scripts/uninstall.sh" ]; then
         echo "Running uninstaller from local repository..."
@@ -141,6 +169,25 @@ else
     mkdir -p "$workdir/src"
     tar -xzf "$workdir/source.tar.gz" --strip-components=1 -C "$workdir/src"
     src_dir="$workdir/src"
+fi
+
+if [ "$action" = "tui" ]; then
+    if command -v python3 >/dev/null 2>&1 && [ -f "$src_dir/scripts/tui-installer.py" ]; then
+        tui_flags=""
+        if [ "$plain_tui" -eq 1 ]; then tui_flags="$tui_flags --plain"; fi
+        if [ "$install_deps" -eq 1 ]; then tui_flags="$tui_flags --install-deps"; fi
+        if [ "$userspace_only" -eq 1 ]; then tui_flags="$tui_flags --mode userspace"; fi
+        if [ -n "$kernel_target" ]; then tui_flags="$tui_flags --kernel-release $kernel_target"; fi
+        if [ -c /dev/tty ]; then
+            # shellcheck disable=SC2086
+            python3 "$src_dir/scripts/tui-installer.py" --source-dir "$src_dir" $tui_flags </dev/tty
+        else
+            # shellcheck disable=SC2086
+            python3 "$src_dir/scripts/tui-installer.py" --source-dir "$src_dir" $tui_flags
+        fi
+        exit $?
+    fi
+    action="install"
 fi
 
 if [ "$action" = "uninstall" ]; then

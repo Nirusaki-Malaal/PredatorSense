@@ -5,22 +5,26 @@ mode=kernel
 check=0
 install_deps=0
 kernel=$(uname -r)
+backend=${PREDATOR_KERNEL_BACKEND:-auto}
+activate_next_boot=0
+cycle_mode_key=1
 usage() {
     cat <<'HELP'
 Usage: ./install.sh [--check] [--userspace-only] [--install-deps]
-                    [--kernel-release RELEASE]
+                    [--kernel-release RELEASE] [--kernel-backend auto|rust|c]
+                    [--activate-next-boot] [--no-mode-cycle]
 
-Default: build the Rust kernel port, GTK UI, tray, CLI and PHN16-71 daemon;
-install with native DKMS signing. The live kernel driver is never unloaded.
---check           Read-only prerequisite report; do not build or install.
---userspace-only  Install UI/daemon over an already installed sysfs driver.
---install-deps    Install build dependencies with apt/dnf/pacman/zypper and
-                  install a pinned bindgen in your own cache if it is missing.
---kernel-release  Build for these installed kernel headers (default: uname -r).
-
-Rust kernel modules need CONFIG_RUST=y, matching compiler/headers and modern WMI
-APIs. Unsupported kernels fail preflight; no kernel configuration is replaced.
-Secure Boot enrollment may require a password and reboot-time confirmation.
+Default: build the Rust kernel port (or portable C fallback if CONFIG_RUST=y
+metadata is unavailable), GTK UI, tray, CLI and PHN16-71 daemon; install with
+native DKMS signing. The live kernel driver is never unloaded.
+--check               Read-only prerequisite report; do not build or install.
+--userspace-only      Install UI/daemon over an already installed sysfs driver.
+--install-deps        Install build dependencies with apt/dnf/pacman/zypper and
+                      install a pinned bindgen in your own cache if it is missing.
+--kernel-release      Build for these installed kernel headers (default: uname -r).
+--kernel-backend      Select kernel driver backend: auto, rust, or c.
+--activate-next-boot  Run scripts/activate-kernel.sh --next-boot after install.
+--no-mode-cycle       Disable physical Mode key profile cycling on module load.
 HELP
 }
 while (($#)); do
@@ -30,6 +34,9 @@ while (($#)); do
         --kernel) mode=kernel ;;
         --install-deps) install_deps=1 ;;
         --kernel-release) shift; kernel=${1:?Missing release} ;;
+        --kernel-backend) shift; backend=${1:?Missing backend} ;;
+        --activate-next-boot) activate_next_boot=1 ;;
+        --no-mode-cycle) cycle_mode_key=0 ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -38,6 +45,7 @@ done
 [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == Acer && $(cat /sys/class/dmi/id/product_name 2>/dev/null) == 'Predator PHN16-71' ]] || { echo 'PredatorSense supports only Acer Predator PHN16-71.' >&2; exit 1; }
 [[ $(uname -s) == Linux ]] || { echo 'Linux is required.' >&2; exit 1; }
 [[ "$kernel" =~ ^[[:alnum:]_.+-]+$ ]] || { echo 'Invalid kernel release' >&2; exit 2; }
+[[ "$backend" == auto || "$backend" == rust || "$backend" == c ]] || { echo 'Invalid kernel backend (expected auto, rust, or c)' >&2; exit 2; }
 if ((install_deps && !check)); then
     ((EUID!=0)) || { echo 'Run as a regular user; sudo is used only for system installation.' >&2; exit 1; }
     if command -v pacman >/dev/null; then sudo pacman -S --needed --noconfirm base-devel rust gtk4 pkgconf clang python dkms openssl mokutil;
@@ -57,27 +65,45 @@ if [[ "$mode" == kernel ]]; then
     for tool in dkms openssl modinfo; do
         if ! command -v "$tool" >/dev/null; then echo "Missing: $tool" >&2; missing=1; fi
     done
-    if [[ -z "$bindgen" ]]; then
-        if [[ -x /usr/local/lib/predator-sense/bindgen ]]; then
-            bindgen=/usr/local/lib/predator-sense/bindgen
-        else
-            bindgen=$(command -v bindgen || true)
-        fi
-    fi
-    if [[ -z "$bindgen" && "$install_deps" == 1 && "$check" == 0 && "$missing" == 0 ]]; then
-        tools_dir=${XDG_CACHE_HOME:-$HOME/.cache}/predator-sense/tools
-        cargo install bindgen-cli --version 0.73.2 --locked --root "$tools_dir"
-        bindgen=$tools_dir/bin/bindgen
-    fi
-    if [[ -z "$bindgen" || ! -x "$bindgen" ]]; then echo 'bindgen is required; use --install-deps or set BINDGEN to its executable.' >&2; missing=1; fi
     headers=/lib/modules/$kernel/build
-    if [[ ! -f "$headers/rust/libkernel.rmeta" ]]; then echo "Kernel $kernel lacks prepared Rust metadata; install matching CONFIG_RUST=y headers." >&2; missing=1; fi
-    if [[ ! -f "$headers/include/linux/wmi.h" ]] || ! grep -q wmidev_invoke_method "$headers/include/linux/wmi.h"; then echo 'Modern WMI buffer APIs are required.' >&2; missing=1; fi
+    if [[ ! -d "$headers" ]]; then
+        echo "Missing kernel headers for $kernel ($headers)." >&2
+        missing=1
+    else
+        need_rust=0
+        if [[ "$backend" == rust ]]; then
+            need_rust=1
+            if [[ ! -f "$headers/rust/libkernel.rmeta" ]]; then
+                echo "Kernel $kernel lacks prepared Rust metadata (rust/libkernel.rmeta) required for --kernel-backend rust." >&2
+                missing=1
+            fi
+        elif [[ "$backend" == auto && -f "$headers/rust/libkernel.rmeta" ]]; then
+            need_rust=1
+        else
+            echo "Note: Kernel $kernel will build the portable C fallback module (backend=$backend)."
+        fi
+        if ((need_rust)); then
+            if [[ -z "$bindgen" ]]; then
+                if [[ -x /usr/local/lib/predator-sense/bindgen ]]; then
+                    bindgen=/usr/local/lib/predator-sense/bindgen
+                else
+                    bindgen=$(command -v bindgen || true)
+                fi
+            fi
+            if [[ -z "$bindgen" && "$install_deps" == 1 && "$check" == 0 && "$missing" == 0 ]]; then
+                tools_dir=${XDG_CACHE_HOME:-$HOME/.cache}/predator-sense/tools
+                cargo install bindgen-cli --version 0.73.2 --locked --root "$tools_dir"
+                bindgen=$tools_dir/bin/bindgen
+            fi
+            if [[ -z "$bindgen" || ! -x "$bindgen" ]]; then echo 'bindgen is required for Rust kernel builds; use --install-deps, set BINDGEN, or use --kernel-backend c.' >&2; missing=1; fi
+        fi
+        if [[ ! -f "$headers/include/linux/wmi.h" ]] || ! grep -q wmidev_invoke_method "$headers/include/linux/wmi.h"; then echo 'Modern WMI buffer APIs are required.' >&2; missing=1; fi
+    fi
 fi
 if ((missing)); then echo 'Preflight failed. No build or installation was attempted. Use --install-deps for build tools; kernel headers/toolchain must match the target kernel.' >&2; exit 1; fi
-printf 'Preflight passed: %s, kernel %s, GTK %s\n' "$mode" "$kernel" "$(pkg-config --modversion gtk4)"
+printf 'Preflight passed: %s (%s), kernel %s, GTK %s\n' "$mode" "$backend" "$kernel" "$(pkg-config --modversion gtk4)"
 ((check)) && exit 0
 ((EUID!=0)) || { echo 'Run as a regular user so Cargo dependencies are not built as root.' >&2; exit 1; }
 cargo build --manifest-path "$source_dir/Cargo.toml" --workspace --release --locked
-if [[ "$mode" == kernel ]]; then BINDGEN="$bindgen" "$source_dir/scripts/build-kernel.sh" "$kernel"; fi
-sudo bash "$source_dir/scripts/install-system.sh" "$source_dir" "$mode" "$(id -un)" "$kernel" "$bindgen"
+if [[ "$mode" == kernel ]]; then BINDGEN="$bindgen" "$source_dir/scripts/build-kernel.sh" "$kernel" "$backend"; fi
+sudo bash "$source_dir/scripts/install-system.sh" "$source_dir" "$mode" "$(id -un)" "$kernel" "$bindgen" "$backend" "$activate_next_boot" "$cycle_mode_key"

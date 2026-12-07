@@ -4,7 +4,7 @@ if ((EUID!=0)); then exec sudo bash "$0" "$@"; fi
 kernel_only=0
 [[ ${1:-} == --kernel-only ]] && kernel_only=1
 state_dir=/var/lib/predator-sense
-for file in /etc/modprobe.d/predator-sense-exclusive.conf /etc/modules-load.d/predator-sense.conf; do
+for file in /etc/modprobe.d/predator-sense-exclusive.conf /etc/modprobe.d/predator-sense-options.conf /etc/modules-load.d/predator-sense.conf; do
     if [[ -f "$file" ]] && grep -q '^# Managed by Predator Sense' "$file"; then unlink "$file"; fi
 done
 for name in linuwu_sense.conf linuwu-sense.conf; do
