@@ -110,25 +110,6 @@ elif [ -n "${0:-}" ] && [ -f "$0" ]; then
 fi
 
 # Quick uninstall path if local uninstaller exists
-if [ "$action" = "tui" ]; then
-    if command -v python3 >/dev/null 2>&1 && [ -f "$src_dir/scripts/tui-installer.py" ]; then
-        tui_flags=""
-        if [ "$plain_tui" -eq 1 ]; then tui_flags="$tui_flags --plain"; fi
-        if [ "$install_deps" -eq 1 ]; then tui_flags="$tui_flags --install-deps"; fi
-        if [ "$userspace_only" -eq 1 ]; then tui_flags="$tui_flags --mode userspace"; fi
-        if [ -n "$kernel_target" ]; then tui_flags="$tui_flags --kernel-release $kernel_target"; fi
-        if [ -c /dev/tty ]; then
-            # shellcheck disable=SC2086
-            python3 "$src_dir/scripts/tui-installer.py" --source-dir "$src_dir" $tui_flags </dev/tty
-        else
-            # shellcheck disable=SC2086
-            python3 "$src_dir/scripts/tui-installer.py" --source-dir "$src_dir" $tui_flags
-        fi
-        exit $?
-    fi
-    action="install"
-fi
-
 if [ "$action" = "uninstall" ]; then
     if [ -n "$script_dir" ] && [ -f "$script_dir/scripts/uninstall.sh" ]; then
         echo "Running uninstaller from local repository..."

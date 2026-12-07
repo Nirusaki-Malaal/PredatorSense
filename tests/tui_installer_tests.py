@@ -320,6 +320,43 @@ def test_real_preflight_integration():
     assert res_bad.returncode != 0
     assert "[hint]" in res_bad.stdout
     assert "[log] Full log saved to:" in res_bad.stdout
+
+    # H. bootstrap.sh -> TUI PTY launch and exit
+    master, slave = pty.openpty()
+    set_winsize(slave, 30, 100)
+    env = os.environ.copy()
+    env["TERM"] = "xterm-256color"
+    p = subprocess.Popen(
+        ["bash", str(ROOT / "bootstrap.sh")],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        start_new_session=True,
+    )
+    os.close(slave)
+    time.sleep(0.5)
+    os.write(master, b"q")
+    boot_out = bytearray()
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                d = os.read(master, 4096)
+                if not d:
+                    break
+                boot_out.extend(d)
+            except OSError:
+                break
+        if p.poll() is not None:
+            break
+    os.close(master)
+    rc_boot = p.wait()
+    boot_txt = boot_out.decode("utf-8", errors="replace")
+    assert rc_boot == 0, f"bootstrap.sh PTY failed rc={rc_boot}: {boot_txt}"
+    assert "unbound variable" not in boot_txt and "Traceback" not in boot_txt
+
     print("Real preflight & error-diagnosis integration tests passed.")
 
 

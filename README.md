@@ -25,24 +25,19 @@ Stripped down to specialize exclusively on the PHN16-71 hardware platform. Elimi
 
 ## Install on Linux
 
-Open a terminal and run the interactive all-in-one menu without `sudo`:
+Run the interactive TUI installer without `sudo`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Nirusaki-Malaal/PredatorSense/main/bootstrap.sh | bash
 ```
 
-The bootstrap script provides an interactive terminal menu:
-```text
-========================================================================
-     PredatorSense Control Suite - Acer Predator Helios Neo 16
-========================================================================
-  1) Install PredatorSense (Kernel module, daemon, GUI & tray)
-  2) Update existing installation (Rebuild & refresh binaries)
-  3) Uninstall PredatorSense (Restore backups & remove services)
-  4) Run preflight system diagnostic check
-  5) Exit
-========================================================================
-```
+The installer detects your hardware, distribution package manager, active WMI driver, Secure Boot state, and target kernel headers (`Rust` or portable `C` fallback for kernels without `CONFIG_RUST=y` / `libkernel.rmeta`, such as Nobara and Fedora). It automatically switches to a plain interactive prompt on `TERM=dumb`, narrow terminals, or piped stdin.
+
+Configurable in the TUI (or via CLI flags):
+- **Action**: Install, Update, Preflight Check, Next-Boot Exclusive Activation (`activate-kernel.sh --next-boot`), Uninstall, Kernel-Only Revert
+- **Install Mode**: `kernel` (DKMS module + userspace) or `userspace` (`--userspace-only`)
+- **Kernel Target & Backend**: Auto-discovered `/lib/modules/*` targets and `auto` / `c` / `rust` driver backend
+- **Options**: `--install-deps`, `--activate-next-boot`, `--no-mode-cycle`, `--plain` / `--no-tui`, `--verbose`, `--dry-run`
 
 ### Direct Script Commands
 
@@ -60,7 +55,12 @@ curl -fsSL https://raw.githubusercontent.com/Nirusaki-Malaal/PredatorSense/main/
 
 # Userspace-only install (skips DKMS kernel module if using an already active driver)
 curl -fsSL https://raw.githubusercontent.com/Nirusaki-Malaal/PredatorSense/main/bootstrap.sh | bash -s -- --userspace-only
+
+# Plain-text interactive mode (dumb terminals / no curses)
+curl -fsSL https://raw.githubusercontent.com/Nirusaki-Malaal/PredatorSense/main/bootstrap.sh | bash -s -- --plain
 ```
+
+> **Note for Nobara / Fedora / Ubuntu**: Stock distro kernels that omit `CONFIG_RUST=y` / `rust/libkernel.rmeta` automatically build the modular C fallback driver (`kernel/c/`). Enable `--activate-next-boot` (or run `sudo bash scripts/activate-kernel.sh --next-boot`) and reboot if the stock `acer_wmi` module is currently loaded.
 
 For manual build steps and post-install management, see [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md#installation-updating--uninstallation).
 
