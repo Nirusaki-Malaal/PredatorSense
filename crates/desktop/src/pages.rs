@@ -79,6 +79,9 @@ impl Pages {
     }
 
     pub fn sample(&self, snapshot: Snapshot) {
+        if let Some(page) = &self.performance {
+            page.sample(&snapshot);
+        }
         self.dashboard.update(snapshot);
     }
 }

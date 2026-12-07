@@ -92,13 +92,14 @@ impl Dashboard {
         chart.append(&graph);
         widget.append(&chart);
         widget.append(&gtk::Label::new(Some("60-sample window (2 s interval).")));
-        let modes = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        for (title, feature, value) in [
-            ("Automatic fans", "fan_speed", "0,0"),
-            ("Maximum fans", "fan_speed", "100,100"),
-            ("Balanced", "profile", "balanced"),
+        let modes = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        modes.set_halign(gtk::Align::Start);
+        for (title, icon, feature, value) in [
+            ("Automatic", "emblem-system-symbolic", "fan_speed", "0,0"),
+            ("Max fans", "weather-windy-symbolic", "fan_speed", "100,100"),
+            ("Balanced", "emblem-default-symbolic", "profile", "balanced"),
         ] {
-            let button = gtk::Button::with_label(title);
+            let button = client::compact_button(title, icon);
             let connection = client.clone();
             button.connect_clicked(move |_| connection.set(feature, value));
             modes.append(&button);

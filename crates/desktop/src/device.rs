@@ -48,7 +48,7 @@ impl Device {
             "30% battery threshold",
         ]);
         client::labeled(&settings, "USB charging while off", &usb);
-        let usb_apply = gtk::Button::with_label("Apply USB charging");
+        let usb_apply = client::compact_button("Apply", "object-select-symbolic");
         settings.append(&usb_apply);
         let selector = usb.clone();
         let connection = client.clone();
@@ -61,9 +61,13 @@ impl Device {
         note.set_xalign(0.0);
         note.set_wrap(true);
         calibration.append(&note);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        for (title, value) in [("Start calibration", "1"), ("Stop calibration", "0")] {
-            let button = gtk::Button::with_label(title);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        buttons.set_halign(gtk::Align::Start);
+        for (title, icon, value) in [
+            ("Start", "media-playback-start-symbolic", "1"),
+            ("Stop", "media-playback-stop-symbolic", "0"),
+        ] {
+            let button = client::compact_button(title, icon);
             let connection = client.clone();
             button.connect_clicked(move |_| connection.set("battery_calibration", value));
             buttons.append(&button);

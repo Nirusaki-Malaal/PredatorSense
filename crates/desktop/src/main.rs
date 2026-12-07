@@ -1,6 +1,7 @@
 //! Predator Sense: Phantom Studio's sidebar/card visual language for PHN16-71.
 #![forbid(unsafe_code)]
 mod client;
+mod color_picker;
 mod curve_editor;
 mod dashboard;
 mod device;
@@ -15,7 +16,27 @@ mod telemetry;
 use client::Client;
 use gtk::{gio, glib, prelude::*};
 use predator_core::Request;
-use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::mpsc,
+    time::Duration,
+};
+fn sync_badge(badge: &gtk::Label, status_text: &str, expanded: bool) {
+    badge.set_tooltip_text(Some(status_text));
+    if expanded {
+        badge.set_text(status_text);
+        badge.set_halign(gtk::Align::Start);
+    } else {
+        badge.set_text(match status_text {
+            "CONNECTED" => "ON",
+            "DRIVER OFFLINE" => "DRV",
+            "DAEMON OFFLINE" => "OFF",
+            _ => "...",
+        });
+        badge.set_halign(gtk::Align::Center);
+    }
+}
 fn label(text: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
@@ -76,8 +97,8 @@ fn build(app: &gtk::Application) {
     header.set_title_widget(Some(&label("PREDATOR SENSE", "eyebrow")));
     let sidebar_toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
-        .active(true)
-        .tooltip_text("Toggle sidebar")
+        .active(false)
+        .tooltip_text("Expand or collapse sidebar")
         .build();
     header.pack_start(&sidebar_toggle);
     window.set_titlebar(Some(&header));
@@ -86,9 +107,14 @@ fn build(app: &gtk::Application) {
     body.set_vexpand(true);
     let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 8);
     sidebar.add_css_class("sidebar");
-    sidebar.set_width_request(190);
-    sidebar.append(&label("PREDATOR", "brand"));
-    sidebar.append(&label("LAPTOP STUDIO", "eyebrow"));
+    sidebar.add_css_class("compact");
+    sidebar.set_width_request(56);
+    let brand = label("P", "brand");
+    brand.set_halign(gtk::Align::Center);
+    sidebar.append(&brand);
+    let subtitle = label("LAPTOP STUDIO", "eyebrow");
+    subtitle.set_visible(false);
+    sidebar.append(&subtitle);
     let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
     gap.set_height_request(24);
     sidebar.append(&gap);
@@ -102,8 +128,20 @@ fn build(app: &gtk::Application) {
     feedback.set_hexpand(true);
     feedback.set_selectable(true);
     let (client, responses) = Client::new(&feedback);
+    let (samples, requests) = mpsc::sync_channel(1);
+    let (results, metrics) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut sampler = telemetry::Sampler::new();
+        while requests.recv().is_ok() {
+            if results.send(sampler.sample()).is_err() {
+                break;
+            }
+        }
+    });
     let views = Rc::new(RefCell::new(pages::Pages::new(&client, &stack)));
     let mut group: Option<gtk::ToggleButton> = None;
+    let mut nav_labels = Vec::new();
+    let mut nav_contents = Vec::new();
     for (name, title, icon) in [
         ("overview", "Overview", "view-grid-symbolic"),
         (
@@ -117,9 +155,15 @@ fn build(app: &gtk::Application) {
     ] {
         let button = gtk::ToggleButton::new();
         button.add_css_class("nav");
+        button.set_tooltip_text(Some(title));
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        content.set_halign(gtk::Align::Center);
         content.append(&gtk::Image::from_icon_name(icon));
-        content.append(&label(title, ""));
+        let text = label(title, "");
+        text.set_visible(false);
+        content.append(&text);
+        nav_labels.push(text);
+        nav_contents.push(content.clone());
         button.set_child(Some(&content));
         if let Some(first) = &group {
             button.set_group(Some(first));
@@ -128,9 +172,13 @@ fn build(app: &gtk::Application) {
             group = Some(button.clone());
         }
         let pages = views.clone();
+        let trigger_samples = samples.clone();
         button.connect_toggled(move |button| {
             if button.is_active() {
                 pages.borrow_mut().show(name);
+                if matches!(name, "overview" | "performance") {
+                    let _ = trigger_samples.try_send(());
+                }
             }
         });
         sidebar.append(&button);
@@ -139,49 +187,85 @@ fn build(app: &gtk::Application) {
     let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
     sidebar.append(&spacer);
-    sidebar.append(&label("CONNECTED HARDWARE", "eyebrow"));
+    let hw_eyebrow = label("CONNECTED HARDWARE", "eyebrow");
+    hw_eyebrow.set_visible(false);
+    sidebar.append(&hw_eyebrow);
     let hardware = label("Predator PHN16-71", "device-name");
     hardware.set_wrap(true);
+    hardware.set_visible(false);
     sidebar.append(&hardware);
-    let badge = label("CONNECTING", "pill");
-    badge.set_halign(gtk::Align::Start);
+    let sidebar_expanded = Rc::new(Cell::new(false));
+    let badge_status = Rc::new(RefCell::new("CONNECTING"));
+    let badge = label("...", "pill");
+    sync_badge(&badge, "CONNECTING", false);
     sidebar.append(&badge);
     let version = label("v0.6.1", "subtle");
     version.set_margin_top(12);
+    version.set_visible(false);
     sidebar.append(&version);
-    let weak_sidebar = sidebar.downgrade();
-    sidebar_toggle.connect_toggled(move |button| {
-        if let Some(sidebar) = weak_sidebar.upgrade() {
-            sidebar.set_visible(button.is_active());
-        }
-    });
+    {
+        let weak_sidebar = sidebar.downgrade();
+        let brand = brand.clone();
+        let subtitle = subtitle.clone();
+        let hw_eyebrow = hw_eyebrow.clone();
+        let hardware = hardware.clone();
+        let version = version.clone();
+        let badge = badge.clone();
+        let badge_status = badge_status.clone();
+        let sidebar_expanded = sidebar_expanded.clone();
+        sidebar_toggle.connect_toggled(move |button| {
+            let expanded = button.is_active();
+            sidebar_expanded.set(expanded);
+            if let Some(sidebar) = weak_sidebar.upgrade() {
+                if expanded {
+                    sidebar.remove_css_class("compact");
+                    sidebar.set_width_request(190);
+                } else {
+                    sidebar.add_css_class("compact");
+                    sidebar.set_width_request(56);
+                }
+            }
+            brand.set_text(if expanded { "PREDATOR" } else { "P" });
+            brand.set_halign(if expanded {
+                gtk::Align::Start
+            } else {
+                gtk::Align::Center
+            });
+            subtitle.set_visible(expanded);
+            hw_eyebrow.set_visible(expanded);
+            hardware.set_visible(expanded);
+            version.set_visible(expanded);
+            for label in &nav_labels {
+                label.set_visible(expanded);
+            }
+            for content in &nav_contents {
+                content.set_halign(if expanded {
+                    gtk::Align::Start
+                } else {
+                    gtk::Align::Center
+                });
+            }
+            sync_badge(&badge, *badge_status.borrow(), expanded);
+        });
+    }
     body.append(&sidebar);
     body.append(&stack);
     root.append(&body);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.add_css_class("statusbar");
     footer.append(&feedback);
-    for (title, request) in [
-        ("Refresh", Request::Refresh),
-        ("Restore saved", Request::Restore),
-    ] {
-        let button = gtk::Button::with_label(title);
-        let connection = client.clone();
-        button.connect_clicked(move |_| connection.send(request.clone()));
-        footer.append(&button);
-    }
+    let refresh_btn = client::icon_button("view-refresh-symbolic", "Refresh status");
+    let connection = client.clone();
+    refresh_btn.connect_clicked(move |_| connection.send(Request::Refresh));
+    footer.append(&refresh_btn);
+    let restore_btn = client::compact_button("Restore", "edit-undo-symbolic");
+    restore_btn.set_tooltip_text(Some("Restore saved preferences"));
+    let connection = client.clone();
+    restore_btn.connect_clicked(move |_| connection.send(Request::Restore));
+    footer.append(&restore_btn);
     root.append(&footer);
     window.set_child(Some(&root));
-    let (samples, requests) = mpsc::sync_channel(1);
-    let (results, metrics) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut sampler = telemetry::Sampler::new();
-        while requests.recv().is_ok() {
-            if results.send(sampler.sample()).is_err() {
-                break;
-            }
-        }
-    });
+    let _ = samples.try_send(());
     let connection = client.clone();
     let pages = stack.downgrade();
     let mut ticks = 0u32;
@@ -191,9 +275,12 @@ fn build(app: &gtk::Application) {
             connection.send(Request::Status);
         }
         if ticks.is_multiple_of(20)
-            && pages
-                .upgrade()
-                .is_some_and(|page| page.visible_child_name().as_deref() == Some("overview"))
+            && pages.upgrade().is_some_and(|page| {
+                matches!(
+                    page.visible_child_name().as_deref(),
+                    Some("overview" | "performance")
+                )
+            })
         {
             let _ = samples.try_send(());
         }
@@ -203,11 +290,13 @@ fn build(app: &gtk::Application) {
                     if let Some(status) = response.status {
                         hardware.set_text(&status.model);
                         let online = !status.supported.is_empty();
-                        badge.set_text(if online {
+                        let status_text = if online {
                             "CONNECTED"
                         } else {
                             "DRIVER OFFLINE"
-                        });
+                        };
+                        *badge_status.borrow_mut() = status_text;
+                        sync_badge(&badge, status_text, sidebar_expanded.get());
                         if online {
                             badge.add_css_class("connected");
                         } else {
@@ -229,7 +318,8 @@ fn build(app: &gtk::Application) {
                     feedback.set_text(response.error.as_deref().unwrap_or("Operation failed"))
                 }
                 Err(error) => {
-                    badge.set_text("DAEMON OFFLINE");
+                    *badge_status.borrow_mut() = "DAEMON OFFLINE";
+                    sync_badge(&badge, "DAEMON OFFLINE", sidebar_expanded.get());
                     badge.remove_css_class("connected");
                     feedback.set_text(&format!(
                         "Daemon offline ({error}); start predator-sense.service."
@@ -282,7 +372,8 @@ fn diagnostics(client: &Client) -> gtk::Box {
     note.set_wrap(true);
     card.append(&note);
     page.append(&card);
-    let restore = gtk::Button::with_label("Restore saved preferences");
+    let restore = client::compact_button("Restore saved", "edit-undo-symbolic");
+    restore.set_tooltip_text(Some("Restore saved preferences"));
     let client = client.clone();
     restore.connect_clicked(move |_| client.send(Request::Restore));
     page.append(&restore);

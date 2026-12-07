@@ -197,12 +197,14 @@ fn transform(width: i32, height: i32) -> (f64, f64, f64) {
         (height as f64 - HEIGHT * scale) / 2.0,
     )
 }
-pub fn new(state: Rc<RefCell<Lighting>>, target: &gtk::DropDown) -> gtk::DrawingArea {
+pub fn new(
+    state: Rc<RefCell<Lighting>>,
+    on_click: impl Fn(usize, i32, i32, i32) + 'static,
+) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_height(275)
         .hexpand(true)
         .build();
-    area.set_tooltip_text(Some("Click a key to select its lighting zone"));
     let keys = layout();
     let elapsed = Rc::new(Cell::new(0.0));
     let frame_time = elapsed.clone();
@@ -220,6 +222,7 @@ pub fn new(state: Rc<RefCell<Lighting>>, target: &gtk::DropDown) -> gtk::Drawing
         }
         glib::ControlFlow::Continue
     });
+    let click_state = state.clone();
     let settings = state;
     area.set_draw_func(move |_, context, width, height| {
         let state = settings.borrow();
@@ -296,12 +299,13 @@ pub fn new(state: Rc<RefCell<Lighting>>, target: &gtk::DropDown) -> gtk::Drawing
     });
     let click = gtk::GestureClick::new();
     let weak = area.downgrade();
-    let selector = target.clone();
-    click.connect_pressed(move |_, _, x, _| {
+    click.connect_pressed(move |_, _, x, y| {
         if let Some(area) = weak.upgrade() {
             let (scale, ox, _) = transform(area.width(), area.height());
-            let zone = (((x - ox) / scale / WIDTH * 4.0).clamp(0.0, 3.0) as u32) + 1;
-            selector.set_selected(zone);
+            let zone = ((x - ox) / scale / WIDTH * 4.0).clamp(0.0, 3.0) as usize + 1;
+            click_state.borrow_mut().selected = zone;
+            area.queue_draw();
+            on_click(zone, x.round() as i32, y.round() as i32, area.height());
         }
     });
     area.add_controller(click);

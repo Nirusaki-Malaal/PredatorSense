@@ -129,3 +129,18 @@ pub fn spin(minimum: f64, maximum: f64, value: f64) -> gtk::SpinButton {
     spin.set_value(value);
     spin
 }
+pub fn compact_button(label: &str, icon_name: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.set_halign(gtk::Align::Start);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&gtk::Image::from_icon_name(icon_name));
+    content.append(&gtk::Label::new(Some(label)));
+    button.set_child(Some(&content));
+    button
+}
+pub fn icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon_name);
+    button.set_halign(gtk::Align::Start);
+    button.set_tooltip_text(Some(tooltip));
+    button
+}

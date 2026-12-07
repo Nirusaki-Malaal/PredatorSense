@@ -76,6 +76,32 @@ headerbar windowhandle {
     padding: 26px 16px;
 }
 
+.sidebar.compact {
+    padding: 18px 8px;
+}
+
+.sidebar.compact .nav {
+    padding: 11px;
+}
+
+.mode-active {
+    background: #ffffff;
+    color: #000000;
+    border-color: #ffffff;
+    font-weight: 700;
+}
+
+.mode-active:hover {
+    background: #e2e2e2;
+    color: #000000;
+}
+
+.picker-popover contents {
+    background: #101010;
+    border: 1px solid #2a2a2a;
+    border-radius: 14px;
+}
+
 .brand {
     font-size: 23px;
     font-weight: 800;
@@ -166,13 +192,22 @@ button {
     border: 1px solid #2a2a2a;
     background: #151515;
     color: #ffffff;
-    padding: 9px 15px;
+    padding: 6px 12px;
+    min-height: 28px;
     box-shadow: none;
 }
 
 button:hover {
     background: #242424;
     border-color: #444444;
+}
+
+button.seg {
+    padding: 4px 8px;
+    min-height: 24px;
+    min-width: 26px;
+    font-size: 11px;
+    border-radius: 7px;
 }
 
 button.primary {
@@ -203,8 +238,10 @@ button.swatch {
     border: 3px solid #141414;
 }
 
-button.swatch:checked {
+button.swatch:checked,
+button.swatch.mode-active {
     border-color: #ffffff;
+    background: transparent;
 }
 
 entry, textview {

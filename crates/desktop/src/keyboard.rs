@@ -1,12 +1,18 @@
-//! Four-zone lighting editor. Drafts and animations remain local until Apply.
+//! Four-zone lighting editor with interactive keyboard-anchored colour and effect popover.
 use crate::{
     client::{self, Client},
+    color_picker::{
+        brightness_label, snap_brightness, snap_effect_color, KeyboardPopover, PopoverTarget,
+    },
     keyboard_preview,
     lighting::{self, Lighting},
 };
 use gtk::prelude::*;
 use predator_core::Status;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone, PartialEq)]
 struct LightingSnapshot {
@@ -14,18 +20,19 @@ struct LightingSnapshot {
     zones: Option<String>,
     per_zone: bool,
 }
+
 #[derive(Clone)]
 pub struct Keyboard {
     pub widget: gtk::Box,
     kind: gtk::DropDown,
     mode: gtk::DropDown,
-    speed: gtk::SpinButton,
-    brightness: gtk::Scale,
-    direction: gtk::DropDown,
-    colors: Vec<gtk::Entry>,
+    state: Rc<RefCell<Lighting>>,
+    preview: gtk::DrawingArea,
+    summary: gtk::Label,
     apply: gtk::Button,
     previous: RefCell<Option<LightingSnapshot>>,
 }
+
 fn note(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
@@ -33,337 +40,286 @@ fn note(text: &str) -> gtk::Label {
     label.add_css_class("muted");
     label
 }
-fn redraw(preview: &gtk::glib::WeakRef<gtk::DrawingArea>) {
-    if let Some(preview) = preview.upgrade() {
-        preview.queue_draw();
+
+fn format_summary(state: &Lighting) -> String {
+    let bright = brightness_label(state.brightness * 100.0);
+    if state.zones {
+        format!(
+            "Four-zone · {bright} · #{} #{} #{} #{}",
+            lighting::hex(state.colors[0]).to_uppercase(),
+            lighting::hex(state.colors[1]).to_uppercase(),
+            lighting::hex(state.colors[2]).to_uppercase(),
+            lighting::hex(state.colors[3]).to_uppercase(),
+        )
+    } else {
+        let effect = lighting::EFFECTS[state.effect as usize];
+        let speed = if state.effect >= 2 {
+            format!(" · S{}", (state.speed.round() as u32).clamp(1, 5))
+        } else {
+            String::new()
+        };
+        let color = if matches!(state.effect, 2 | 3) {
+            String::from(" · Firmware spectrum")
+        } else {
+            format!(
+                " · #{}",
+                lighting::hex(snap_effect_color(state.colors[0])).to_uppercase()
+            )
+        };
+        format!("{effect}{speed} · {bright}{color}")
     }
 }
+
+fn apply_state(client: &Client, state: &Lighting) {
+    let brightness = snap_brightness(state.brightness * 100.0) as u32;
+    let (feature, value) = if state.zones {
+        (
+            "per_zone_mode",
+            format!(
+                "{},{},{},{},{}",
+                lighting::hex(state.colors[0]),
+                lighting::hex(state.colors[1]),
+                lighting::hex(state.colors[2]),
+                lighting::hex(state.colors[3]),
+                brightness
+            ),
+        )
+    } else {
+        let effect = state.effect;
+        let direction = if matches!(effect, 3 | 4) {
+            u32::from(state.reverse) + 1
+        } else {
+            0
+        };
+        let speed = if effect >= 2 {
+            (state.speed.round() as u32).clamp(1, 5)
+        } else {
+            0
+        };
+        let rgb = if matches!(effect, 2 | 3) {
+            [0.0, 0.0, 0.0]
+        } else {
+            snap_effect_color(state.colors[0])
+        };
+        (
+            "four_zone_mode",
+            format!(
+                "{effect},{speed},{brightness},{direction},{},{},{}",
+                lighting::channel(rgb[0]),
+                lighting::channel(rgb[1]),
+                lighting::channel(rgb[2])
+            ),
+        )
+    };
+    if let Err(error) = predator_core::validate(feature, &value) {
+        client.error(&error);
+        return;
+    }
+    client.set(feature, value);
+}
+
 impl Keyboard {
     pub fn new(client: &Client) -> Self {
         let widget = client::page(
             "Keyboard lighting",
-            "4-zone RGB lighting and hardware effects",
+            "Click any key on the keyboard to edit colour, brightness, or effect speed",
         );
         let state = Rc::new(RefCell::new(Lighting::default()));
-        let target =
-            gtk::DropDown::from_strings(&["All zones", "Zone 1", "Zone 2", "Zone 3", "Zone 4"]);
-        let preview = keyboard_preview::new(state.clone(), &target);
         let kind = gtk::DropDown::from_strings(&["RGB effects", "Four-zone colours"]);
         let mode = gtk::DropDown::from_strings(&lighting::EFFECTS);
-        let apply = gtk::Button::with_label("Apply lighting");
+        let apply = client::compact_button("Apply", "object-select-symbolic");
         apply.add_css_class("suggested-action");
+
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        kind.set_hexpand(true);
-        mode.set_hexpand(true);
         let kind_column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        kind_column.set_hexpand(true);
         kind_column.append(&note("LIGHTING TYPE"));
         kind_column.append(&kind);
         let mode_column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        mode_column.set_hexpand(true);
         mode_column.append(&note("RGB MODE"));
         mode_column.append(&mode);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
         apply.set_valign(gtk::Align::End);
         toolbar.append(&kind_column);
         toolbar.append(&mode_column);
+        toolbar.append(&spacer);
         toolbar.append(&apply);
         widget.append(&toolbar);
-        let hero = client::card("Live preview", "Click a key to select Zone 1–4");
+
+        let hero = client::card(
+            "Interactive keyboard",
+            "Click a key to pick colours, brightness, speed, and direction",
+        );
+        let summary = note(&format_summary(&state.borrow()));
+        summary.set_hexpand(true);
+
+        let popover_slot: Rc<OnceCell<KeyboardPopover>> = Rc::new(OnceCell::new());
+        let popover_click = popover_slot.clone();
+        let state_click = state.clone();
+        let preview = keyboard_preview::new(state.clone(), move |zone, x, y, area_height| {
+            let Some(popover) = popover_click.get() else {
+                return;
+            };
+            let current = *state_click.borrow();
+            let heading = if current.zones {
+                format!("Zone {zone}")
+            } else {
+                lighting::EFFECTS[current.effect as usize].to_string()
+            };
+            let rgb = if current.zones {
+                current.colors[zone - 1]
+            } else {
+                current.colors[0]
+            };
+            let allow_color = current.zones || !matches!(current.effect, 2 | 3);
+            let show_speed = !current.zones && current.effect >= 2;
+            let show_direction = !current.zones && matches!(current.effect, 3 | 4);
+            popover.open_at(PopoverTarget {
+                x,
+                y,
+                area_height,
+                heading: &heading,
+                rgb,
+                brightness: current.brightness * 100.0,
+                speed: current.speed,
+                direction: u32::from(current.reverse),
+                allow_color,
+                effect_palette: !current.zones,
+                show_speed,
+                show_direction,
+            });
+        });
+
+        let refresh_preview = {
+            let weak_preview = preview.downgrade();
+            let weak_summary = summary.downgrade();
+            let state = state.clone();
+            move || {
+                if let Some(preview) = weak_preview.upgrade() {
+                    preview.queue_draw();
+                }
+                if let Some(summary) = weak_summary.upgrade() {
+                    summary.set_text(&format_summary(&state.borrow()));
+                }
+            }
+        };
+
+        let popover = {
+            let state_color = state.clone();
+            let refresh_color = refresh_preview.clone();
+            let state_bright = state.clone();
+            let refresh_bright = refresh_preview.clone();
+            let state_speed = state.clone();
+            let refresh_speed = refresh_preview.clone();
+            let state_dir = state.clone();
+            let refresh_dir = refresh_preview.clone();
+            let state_apply = state.clone();
+            let client_apply = client.clone();
+            KeyboardPopover::new(
+                &preview,
+                move |rgb| {
+                    {
+                        let mut s = state_color.borrow_mut();
+                        let idx = if s.zones {
+                            s.selected.saturating_sub(1).min(3)
+                        } else {
+                            0
+                        };
+                        s.colors[idx] = rgb;
+                    }
+                    refresh_color();
+                },
+                move |brightness| {
+                    state_bright.borrow_mut().brightness = (brightness / 100.0).clamp(0.0, 1.0);
+                    refresh_bright();
+                },
+                move |speed| {
+                    state_speed.borrow_mut().speed = speed;
+                    refresh_speed();
+                },
+                move |direction| {
+                    state_dir.borrow_mut().reverse = direction == 1;
+                    refresh_dir();
+                },
+                move || {
+                    apply_state(&client_apply, &state_apply.borrow());
+                },
+            )
+        };
+        let _ = popover_slot.set(popover);
+
         hero.append(&preview);
         let preview_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let hint = note("Preview approximates hardware firmware output.");
-        hint.set_hexpand(true);
-        let play = gtk::ToggleButton::with_label("Pause preview");
-        play.set_active(true);
-        preview_bar.append(&hint);
+        let play = gtk::ToggleButton::builder()
+            .icon_name("media-playback-pause-symbolic")
+            .active(true)
+            .tooltip_text("Pause preview")
+            .build();
+        preview_bar.append(&summary);
         preview_bar.append(&play);
         hero.append(&preview_bar);
         widget.append(&hero);
-        let settings = client::card(
-            "Effect settings",
-            "Global brightness; speed and direction apply to effects",
-        );
-        let brightness = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
-        brightness.set_value(100.0);
-        brightness.set_draw_value(true);
-        brightness.set_hexpand(true);
-        client::labeled(&settings, "Brightness", &brightness);
-        let effect_options = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        let speed = client::spin(0.0, 9.0, 3.0);
-        let direction = gtk::DropDown::from_strings(&["Left to right", "Right to left"]);
-        client::labeled(&effect_options, "Speed", &speed);
-        client::labeled(&effect_options, "Direction", &direction);
-        settings.append(&effect_options);
-        widget.append(&settings);
-        let palette = client::card("Colour palette", "Swatches, colour picker, or 6-digit hex");
-        client::labeled(&palette, "Apply palette colour to", &target);
-        let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        palette.append(&swatches);
-        let color_grid = gtk::Grid::builder()
-            .column_spacing(12)
-            .row_spacing(12)
-            .column_homogeneous(true)
-            .build();
-        let mut colors = Vec::new();
-        for index in 0..4 {
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            column.append(&note(&format!("ZONE {}", index + 1)));
-            let dialog = gtk::ColorDialog::builder()
-                .title(format!("Choose zone {} colour", index + 1))
-                .with_alpha(false)
-                .build();
-            let picker = gtk::ColorDialogButton::new(Some(dialog));
-            picker.set_hexpand(true);
-            picker.set_height_request(40);
-            picker.set_tooltip_text(Some("Open colour palette and RGB picker"));
-            picker.set_rgba(&gtk::gdk::RGBA::new(0.27, 0.87, 0.8, 1.0));
-            let entry = gtk::Entry::builder()
-                .text("44ddcc")
-                .max_length(7)
-                .width_chars(8)
-                .hexpand(true)
-                .build();
-            column.append(&picker);
-            column.append(&entry);
-            color_grid.attach(&column, index, 0, 1, 1);
-            let weak = entry.downgrade();
-            picker.connect_rgba_notify(move |picker| {
-                if let Some(entry) = weak.upgrade() {
-                    let color = picker.rgba();
-                    let value = lighting::hex([
-                        color.red() as f64,
-                        color.green() as f64,
-                        color.blue() as f64,
-                    ]);
-                    if entry.text().trim_start_matches('#').to_lowercase() != value {
-                        entry.set_text(&value);
-                    }
-                }
-            });
-            let weak_picker = picker.downgrade();
-            let preview = preview.downgrade();
+
+        {
             let state = state.clone();
-            entry.connect_changed(move |entry| {
-                if let Some(color) = lighting::parse_color(&entry.text()) {
-                    entry.remove_css_class("error");
-                    state.borrow_mut().colors[index as usize] = color;
-                    if let Some(picker) = weak_picker.upgrade() {
-                        let rgba = gtk::gdk::RGBA::new(
-                            color[0] as f32,
-                            color[1] as f32,
-                            color[2] as f32,
-                            1.0,
-                        );
-                        if picker.rgba() != rgba {
-                            picker.set_rgba(&rgba);
-                        }
-                    }
-                    redraw(&preview);
+            let refresh = refresh_preview.clone();
+            play.connect_toggled(move |button| {
+                let playing = button.is_active();
+                button.set_icon_name(if playing {
+                    "media-playback-pause-symbolic"
                 } else {
-                    entry.add_css_class("error");
-                }
+                    "media-playback-start-symbolic"
+                });
+                button.set_tooltip_text(Some(if playing {
+                    "Pause preview"
+                } else {
+                    "Resume preview"
+                }));
+                state.borrow_mut().playing = playing;
+                refresh();
             });
-            colors.push(entry);
         }
-        palette.append(&color_grid);
-        let bottom_apply = gtk::Button::with_label("Apply lighting");
-        bottom_apply.add_css_class("suggested-action");
-        let weak_apply = apply.downgrade();
-        bottom_apply.connect_clicked(move |_| {
-            if let Some(apply) = weak_apply.upgrade() {
-                apply.emit_clicked();
-            }
-        });
-        palette.append(&bottom_apply);
-        let capability = note("Static uses Zone 1; Neon and Rainbow wave use firmware spectrum.");
-        palette.append(&capability);
-        widget.append(&palette);
-        for value in [
-            "ff4055", "ff9f43", "ffe66d", "53e58c", "43d9e8", "729dff", "bd8cff", "ff88cc",
-            "ffffff",
-        ] {
-            let button = gtk::Button::new();
-            button.add_css_class("palette-swatch");
-            button.set_tooltip_text(Some(&format!("#{value}")));
-            let swatch = gtk::DrawingArea::builder()
-                .content_width(28)
-                .content_height(28)
-                .build();
-            let rgb = lighting::parse_color(value).unwrap();
-            swatch.set_draw_func(move |_, context, width, height| {
-                context.set_source_rgb(rgb[0], rgb[1], rgb[2]);
-                context.rectangle(0.0, 0.0, width as f64, height as f64);
-                let _ = context.fill();
+        {
+            let state = state.clone();
+            let refresh = refresh_preview.clone();
+            mode.connect_selected_notify(move |control| {
+                state.borrow_mut().effect = control.selected();
+                refresh();
             });
-            button.set_child(Some(&swatch));
-            let entries = colors.clone();
-            let selector = target.downgrade();
-            let kind = kind.downgrade();
-            button.connect_clicked(move |_| {
-                let per_zone = kind.upgrade().is_some_and(|kind| kind.selected() == 1);
-                let selected = selector.upgrade().map_or(0, |selector| selector.selected());
-                for (index, entry) in entries.iter().enumerate() {
-                    if (!per_zone && index == 0)
-                        || (per_zone && (selected == 0 || selected == index as u32 + 1))
-                    {
-                        entry.set_text(value);
-                    }
-                }
-            });
-            swatches.append(&button);
         }
-        // Signal handlers keep only weak widget references; the preview state
-        // contains values, so palette/editor cross-updates cannot form a cycle.
-        let weak_preview = preview.downgrade();
-        let values = state.clone();
-        brightness.connect_value_changed(move |control| {
-            values.borrow_mut().brightness = control.value() / 100.0;
-            redraw(&weak_preview);
-        });
-        let weak_preview = preview.downgrade();
-        let values = state.clone();
-        speed.connect_value_changed(move |control| {
-            values.borrow_mut().speed = control.value();
-            redraw(&weak_preview);
-        });
-        let weak_preview = preview.downgrade();
-        let values = state.clone();
-        direction.connect_selected_notify(move |control| {
-            values.borrow_mut().reverse = control.selected() == 1;
-            redraw(&weak_preview);
-        });
-        let weak_preview = preview.downgrade();
-        let values = state.clone();
-        target.connect_selected_notify(move |control| {
-            values.borrow_mut().selected = control.selected() as usize;
-            redraw(&weak_preview);
-        });
-        let weak_preview = preview.downgrade();
-        let values = state.clone();
-        play.connect_toggled(move |control| {
-            values.borrow_mut().playing = control.is_active();
-            control.set_label(if control.is_active() {
-                "Pause preview"
-            } else {
-                "Play preview"
+        {
+            let state = state.clone();
+            let weak_mode = mode.downgrade();
+            let refresh = refresh_preview;
+            kind.connect_selected_notify(move |control| {
+                let zones = control.selected() == 1;
+                state.borrow_mut().zones = zones;
+                if let Some(mode) = weak_mode.upgrade() {
+                    mode.set_sensitive(!zones);
+                }
+                refresh();
             });
-            redraw(&weak_preview);
-        });
-        let weak_preview = preview.downgrade();
-        let values = state.clone();
-        let weak_speed = speed.downgrade();
-        let weak_direction = direction.downgrade();
-        let weak_palette = palette.downgrade();
-        mode.connect_selected_notify(move |control| {
-            let effect = control.selected();
-            values.borrow_mut().effect = effect;
-            if let Some(speed) = weak_speed.upgrade() {
-                speed.set_sensitive(effect >= 2);
-            }
-            if let Some(direction) = weak_direction.upgrade() {
-                direction.set_sensitive(matches!(effect, 3 | 4));
-                values.borrow_mut().reverse = matches!(effect, 3 | 4) && direction.selected() == 1;
-            }
-            if let Some(palette) = weak_palette.upgrade() {
-                palette.set_sensitive(!matches!(effect, 2 | 3));
-            }
-            redraw(&weak_preview);
-        });
-        let weak_preview = preview.downgrade();
-        let values = state;
-        let weak_mode = mode.downgrade();
-        let weak_options = effect_options.downgrade();
-        let weak_palette = palette.downgrade();
-        let weak_target = target.downgrade();
-        kind.connect_selected_notify(move |control| {
-            let zones = control.selected() == 1;
-            values.borrow_mut().zones = zones;
-            if let Some(mode) = weak_mode.upgrade() {
-                mode.set_sensitive(!zones);
-            }
-            if let Some(options) = weak_options.upgrade() {
-                options.set_visible(!zones);
-            }
-            if let Some(target) = weak_target.upgrade() {
-                target.set_sensitive(zones);
-            }
-            if let Some(palette) = weak_palette.upgrade() {
-                palette.set_sensitive(zones || !matches!(values.borrow().effect, 2 | 3));
-            }
-            redraw(&weak_preview);
-        });
-        speed.set_sensitive(false);
-        direction.set_sensitive(false);
-        target.set_sensitive(false);
-        let selected_kind = kind.clone();
-        let selected_mode = mode.clone();
-        let selected_speed = speed.clone();
-        let selected_direction = direction.clone();
-        let selected_brightness = brightness.clone();
-        let entries = colors.clone();
-        let connection = client.clone();
-        apply.connect_clicked(move |_| {
-            let Some(parsed) = entries
-                .iter()
-                .map(|entry| lighting::parse_color(&entry.text()))
-                .collect::<Option<Vec<_>>>()
-            else {
-                connection.error("Choose valid six-digit HEX colours before applying.");
-                return;
-            };
-            let brightness = selected_brightness.value() as u32;
-            let (feature, value) = if selected_kind.selected() == 1 {
-                (
-                    "per_zone_mode",
-                    format!(
-                        "{},{},{},{},{}",
-                        lighting::hex(parsed[0]),
-                        lighting::hex(parsed[1]),
-                        lighting::hex(parsed[2]),
-                        lighting::hex(parsed[3]),
-                        brightness
-                    ),
-                )
-            } else {
-                let effect = selected_mode.selected();
-                let direction = if matches!(effect, 3 | 4) {
-                    selected_direction.selected() + 1
-                } else {
-                    0
-                };
-                let speed = if effect >= 2 {
-                    selected_speed.value_as_int()
-                } else {
-                    0
-                };
-                (
-                    "four_zone_mode",
-                    format!(
-                        "{effect},{speed},{brightness},{direction},{},{},{}",
-                        lighting::channel(parsed[0][0]),
-                        lighting::channel(parsed[0][1]),
-                        lighting::channel(parsed[0][2])
-                    ),
-                )
-            };
-            if let Err(error) = predator_core::validate(feature, &value) {
-                connection.error(&error);
-                return;
-            }
-            connection.set(feature, value);
-        });
+        }
+        {
+            let connection = client.clone();
+            let state = state.clone();
+            apply.connect_clicked(move |_| {
+                apply_state(&connection, &state.borrow());
+            });
+        }
+
         Self {
             widget,
             kind,
             mode,
-            speed,
-            brightness,
-            direction,
-            colors,
+            state,
+            preview,
+            summary,
             apply,
             previous: RefCell::new(None),
         }
     }
+
     pub fn update(&self, status: &Status) {
         let effect = status
             .saved
@@ -401,15 +357,17 @@ impl Keyboard {
                 .collect();
             if fields.len() == 7 {
                 self.mode.set_selected(fields[0].min(7));
-                self.speed.set_value(fields[1] as f64);
-                self.direction
-                    .set_selected(if fields[3] == 2 { 1 } else { 0 });
+                let mut state = self.state.borrow_mut();
+                state.effect = fields[0].min(7);
+                state.speed = fields[1] as f64;
+                state.reverse = fields[3] == 2;
                 if !per_zone {
-                    self.brightness.set_value(fields[2] as f64);
-                    self.colors[0].set_text(&format!(
-                        "{:02x}{:02x}{:02x}",
-                        fields[4], fields[5], fields[6]
-                    ));
+                    state.brightness = (fields[2] as f64 / 100.0).clamp(0.0, 1.0);
+                    state.colors[0] = [
+                        fields[4] as f64 / 255.0,
+                        fields[5] as f64 / 255.0,
+                        fields[6] as f64 / 255.0,
+                    ];
                 }
             }
         }
@@ -418,18 +376,25 @@ impl Keyboard {
         {
             let fields: Vec<_> = value.split(',').collect();
             if fields.len() == 5 {
-                for (index, (entry, value)) in self.colors.iter().zip(&fields).enumerate() {
+                let mut state = self.state.borrow_mut();
+                for (index, field) in fields.iter().take(4).enumerate() {
                     if per_zone || !has_effect || index > 0 {
-                        entry.set_text(value);
+                        if let Some(rgb) = lighting::parse_color(field) {
+                            state.colors[index] = rgb;
+                        }
                     }
                 }
                 if per_zone {
-                    if let Ok(brightness) = fields[4].parse() {
-                        self.brightness.set_value(brightness);
+                    if let Ok(brightness) = fields[4].parse::<f64>() {
+                        state.brightness = (brightness / 100.0).clamp(0.0, 1.0);
                     }
                 }
             }
         }
         self.kind.set_selected(u32::from(per_zone));
+        self.mode.set_sensitive(!per_zone);
+        self.state.borrow_mut().zones = per_zone;
+        self.summary.set_text(&format_summary(&self.state.borrow()));
+        self.preview.queue_draw();
     }
 }

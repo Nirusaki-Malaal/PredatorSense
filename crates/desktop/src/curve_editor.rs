@@ -62,14 +62,25 @@ impl CurveEditor {
             let top = 14.0;
             let width = width as f64 - 52.0;
             let height = height as f64 - 42.0;
-            context.set_source_rgb(0.13, 0.19, 0.21);
             for value in [0.0, 25.0, 50.0, 75.0, 100.0] {
                 let y = top + height * (1.0 - value / 100.0);
+                context.set_source_rgb(0.13, 0.19, 0.21);
                 context.move_to(left, y);
                 context.line_to(left + width, y);
                 let _ = context.stroke();
+                context.set_source_rgb(0.55, 0.62, 0.66);
                 context.move_to(3.0, y + 4.0);
-                let _ = context.show_text(&format!("{value:.0}"));
+                let _ = context.show_text(&format!("{value:.0}%"));
+            }
+            for temp in [30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0] {
+                let x = left + (temp - 30.0) / 70.0 * width;
+                context.set_source_rgb(0.13, 0.19, 0.21);
+                context.move_to(x, top);
+                context.line_to(x, top + height);
+                let _ = context.stroke();
+                context.set_source_rgb(0.55, 0.62, 0.66);
+                context.move_to(x - 10.0, top + height + 18.0);
+                let _ = context.show_text(&format!("{temp:.0}°"));
             }
             let Some(points) = points(&draw_text.text()) else {
                 return;
@@ -175,9 +186,10 @@ impl CurveEditor {
             drag_text.set_text(&serialize(&values));
         });
         graph.add_controller(drag);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let add = gtk::Button::with_label("Add point");
-        let remove = gtk::Button::with_label("Remove last point");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::Start);
+        let add = crate::client::compact_button("Add point", "list-add-symbolic");
+        let remove = crate::client::compact_button("Remove", "list-remove-symbolic");
         buttons.append(&add);
         buttons.append(&remove);
         widget.append(&buttons);
