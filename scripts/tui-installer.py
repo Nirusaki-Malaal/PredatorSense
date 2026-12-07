@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Interactive TUI & dumb-terminal installer for PredatorSense (PHN16-71)."""
+"""Interactive TUI & plain-text installer for PredatorSense (PHN16-71)."""
 
 from __future__ import annotations
 
@@ -29,12 +29,19 @@ ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\
 VALID_KERNEL_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
 
 ACTIONS = [
-    ("install", "Install PredatorSense (Full stack)"),
-    ("update", "Update existing installation"),
-    ("check", "Run preflight diagnostic check"),
-    ("activate_next_boot", "Configure exclusive next-boot driver"),
-    ("uninstall", "Uninstall PredatorSense (Full rollback)"),
-    ("uninstall_kernel", "Revert kernel driver only (--kernel-only)"),
+    ("install", "Install PredatorSense"),
+    ("update", "Update PredatorSense"),
+    ("check", "Check System Readiness"),
+    ("uninstall", "Uninstall PredatorSense"),
+    ("activate_next_boot", "Configure Next-Boot Driver Only"),
+    ("uninstall_kernel", "Revert Kernel Driver Only"),
+]
+
+PRIMARY_ACTIONS = [
+    ("install", "Install PredatorSense", "Driver, daemon, system tray & app"),
+    ("update", "Update PredatorSense", "Rebuild & restart, keep saved settings"),
+    ("check", "Check System Readiness", "Read-only diagnostic check"),
+    ("uninstall", "Uninstall PredatorSense", "Remove app & restore defaults"),
 ]
 
 BACKENDS = ["auto", "c", "rust"]
@@ -50,10 +57,10 @@ class KernelInfo:
 
     def effective_backend(self, requested: str) -> str:
         if requested == "c":
-            return "c"
+            return "C driver"
         if requested == "rust":
-            return "rust" if self.has_rust_meta else "rust (missing libkernel.rmeta)"
-        return "rust" if self.has_rust_meta else "c (fallback)"
+            return "Rust driver" if self.has_rust_meta else "Rust (missing libkernel.rmeta)"
+        return "Rust driver" if self.has_rust_meta else "C driver (auto fallback)"
 
 
 @dataclass
@@ -81,7 +88,7 @@ class InstallConfig:
     mode: str = "kernel"
     kernel_release: str = ""
     kernel_backend: str = "auto"
-    install_deps: bool = False
+    install_deps: bool = True
     activate_next_boot: bool = True
     cycle_mode_key: bool = True
     verbose: bool = False
@@ -231,7 +238,7 @@ def build_commands(cfg: InstallConfig, source_dir: pathlib.Path) -> list[tuple[s
         argv = ["bash", install_sh, "--check", "--kernel-release", cfg.kernel_release, "--kernel-backend", cfg.kernel_backend]
         if cfg.mode == "userspace":
             argv.append("--userspace-only")
-        return [("Preflight diagnostic check", argv, False)]
+        return [("Check system readiness", argv, False)]
 
     if cfg.action == "activate_next_boot":
         return [("Configure exclusive next-boot driver", ["sudo", "bash", activate_sh, "--next-boot"], True)]
@@ -261,42 +268,43 @@ def build_commands(cfg: InstallConfig, source_dir: pathlib.Path) -> list[tuple[s
 
 def diagnose_failure(lines: list[str], rc: int, cfg: InstallConfig, probe: SystemProbe) -> list[str]:
     joined = "\n".join(lines[-80:])
-    hints: list[str] = [f"Command exited with status {rc}."]
+    hints: list[str] = [f"Failed with exit code {rc}."]
     if "PredatorSense supports only Acer Predator PHN16-71" in joined:
-        hints.append(f"Hardware mismatch ({probe.sys_vendor} {probe.product_name}). PredatorSense strictly supports Acer Predator PHN16-71.")
+        hints.append(f"Hardware mismatch ({probe.sys_vendor} {probe.product_name}). Only Acer Predator PHN16-71 is supported.")
     elif "Missing kernel headers" in joined or "No rule to make target" in joined:
         pkg_hint = {
             "dnf": f"sudo dnf install kernel-devel-{cfg.kernel_release}",
             "pacman": "sudo pacman -S linux-headers",
             "apt-get": f"sudo apt-get install linux-headers-{cfg.kernel_release}",
             "zypper": "sudo zypper install kernel-default-devel",
-        }.get(probe.pkg_manager, "Install matching kernel headers/devel for your target kernel")
-        hints.append(f"Kernel headers missing for {cfg.kernel_release}. Try: {pkg_hint}")
+        }.get(probe.pkg_manager, "Install matching kernel headers for your running kernel")
+        hints.append(f"Kernel headers missing for {cfg.kernel_release}. Install them first: {pkg_hint}")
     elif "lacks prepared Rust metadata" in joined or "CONFIG_RUST=y" in joined:
-        hints.append("Rust kernel metadata is absent on this kernel. Set Kernel Backend to 'auto' or 'c' (portable C fallback).")
+        hints.append("Rust kernel metadata is absent on this kernel. Use 'auto' or 'c' (portable C fallback) in Advanced Options.")
     elif "bindgen is required" in joined:
-        hints.append("bindgen is missing for Rust kernel builds. Enable 'Install dependencies' or switch Kernel Backend to 'c'.")
+        hints.append("bindgen is missing for Rust kernel builds. Enable 'Auto-install missing build tools' or switch backend to 'c'.")
     elif "GTK 4.10" in joined or "Missing:" in joined:
-        hints.append("Build dependencies are missing. Toggle 'Install dependencies' to ON and retry.")
+        hints.append("Build packages are missing. Enable 'Auto-install missing build tools' and run again.")
     elif "Run as a regular user" in joined:
-        hints.append("Do not run the whole installer as root; run as your normal user so Cargo builds unprivileged.")
+        hints.append("Run without sudo; the installer will ask for your password only when needed.")
     elif "Secure Boot" in joined or "MOK" in joined:
-        hints.append("Secure Boot MOK enrollment is required. Run the printed 'sudo mokutil --import ...' command and reboot to enroll.")
+        hints.append("Secure Boot MOK enrollment is needed. Run the printed 'sudo mokutil --import ...' command and reboot.")
     elif "sudo:" in joined or "password" in joined.lower() or "Authentication failure" in joined:
-        hints.append("sudo authentication failed or was cancelled. Re-run and enter your sudo password when prompted.")
+        hints.append("sudo password check failed or was cancelled.")
     elif "systemd" in joined.lower() and "requires systemd" in joined.lower():
-        hints.append("systemd is required by the installer service phase.")
+        hints.append("systemd is required.")
     else:
-        hints.append("Inspect the log file for the exact failing compiler/script line.")
+        hints.append("Check the saved log file for the exact error.")
     return hints
 
 
 def open_log_file() -> tuple[Optional[pathlib.Path], Optional[object]]:
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    candidates = []
     cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    candidates.append(pathlib.Path(cache_home) / "predator-sense" / f"install-{stamp}.log")
-    candidates.append(pathlib.Path(tempfile.gettempdir()) / f"predator-sense-install-{stamp}.log")
+    candidates = [
+        pathlib.Path(cache_home) / "predator-sense" / f"install-{stamp}.log",
+        pathlib.Path(tempfile.gettempdir()) / f"predator-sense-install-{stamp}.log",
+    ]
     for path in candidates:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -412,7 +420,11 @@ def stream_process(
             proc.stdout.close()
 
 
-def ensure_sudo(need_sudo: bool, leave_curses: Optional[Callable[[], None]] = None, enter_curses: Optional[Callable[[], None]] = None) -> bool:
+def ensure_sudo(
+    need_sudo: bool,
+    leave_curses: Optional[Callable[[], None]] = None,
+    enter_curses: Optional[Callable[[], None]] = None,
+) -> bool:
     if not need_sudo or os.geteuid() == 0:
         return True
     try:
@@ -423,7 +435,7 @@ def ensure_sudo(need_sudo: bool, leave_curses: Optional[Callable[[], None]] = No
     if leave_curses:
         leave_curses()
     try:
-        print("\n[PredatorSense] Root privileges are needed for system/DKMS steps.")
+        print("\n[PredatorSense] Enter your sudo password to install system files:")
         res = subprocess.run(["sudo", "-v"])
         return res.returncode == 0
     except (KeyboardInterrupt, OSError):
@@ -442,7 +454,7 @@ def is_dumb_terminal(force_plain: bool) -> bool:
     if term in ("", "dumb", "unknown"):
         return True
     cols, lines = shutil.get_terminal_size((80, 24))
-    if cols < 72 or lines < 20:
+    if cols < 68 or lines < 18:
         return True
     return False
 
@@ -501,12 +513,14 @@ def run_pipeline(
                 for hint in diagnose_failure(captured, rc, cfg, probe):
                     record(f"[hint] {hint}", False)
                 if log_path:
-                    record(f"[log] Full log saved to: {log_path}", False)
+                    record(f"[log] Saved to: {log_path}", False)
                 return rc, captured, log_path
 
-        record("==> Completed successfully.", False)
+        record("==> Done.", False)
+        if cfg.mode == "kernel" and cfg.action in ("install", "update") and probe.active_wmi_driver == "acer_wmi":
+            record("[note] Reboot once to switch from stock acer_wmi to predatrix_sense.", False)
         if log_path:
-            record(f"[log] Session log: {log_path}", False)
+            record(f"[log] Log saved: {log_path}", False)
         return 0, captured, log_path
     finally:
         if log_fh is not None:
@@ -519,51 +533,39 @@ def cycle_choice(options: list[str], current: str) -> str:
     return options[(options.index(current) + 1) % len(options)]
 
 
-def run_plain_interactive(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemProbe) -> int:
-    """Line-oriented interactive fallback for dumb/narrow/non-curses terminals."""
+def run_plain_advanced(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemProbe) -> SystemProbe:
     while True:
         kinfo = current_kernel_info(probe, cfg.kernel_release)
-        action_label = dict(ACTIONS).get(cfg.action, cfg.action)
-        print("\n======================================================================")
-        print(" PredatorSense Installer (Plain / Dumb-Terminal Mode)")
-        print("======================================================================")
-        print(f" Hardware : {probe.sys_vendor} {probe.product_name} ({'OK' if probe.hardware_supported else 'UNSUPPORTED'})")
-        print(f" OS / Pkg : {probe.os_name} [{probe.pkg_manager}] | Active WMI: {probe.active_wmi_driver}")
-        print(f" Kernel   : {cfg.kernel_release} (headers={'yes' if kinfo.has_build else 'NO'}, backend={kinfo.effective_backend(cfg.kernel_backend)})")
-        print(f" SecureBt : {probe.secure_boot} | GTK4: {probe.gtk4_version}")
-        print("----------------------------------------------------------------------")
-        print(f"  1) Action            : {action_label}")
-        print(f"  2) Install Mode      : {cfg.mode}")
-        print(f"  3) Kernel Release    : {cfg.kernel_release}")
-        print(f"  4) Kernel Backend    : {cfg.kernel_backend}")
-        print(f"  5) Install Deps      : {'yes' if cfg.install_deps else 'no'}")
-        print(f"  6) Activate NextBoot : {'yes' if cfg.activate_next_boot else 'no'}")
-        print(f"  7) Mode Key Cycling  : {'yes' if cfg.cycle_mode_key else 'no'}")
-        print(f"  8) Verbose / Dry-Run : verbose={'yes' if cfg.verbose else 'no'}, dry-run={'yes' if cfg.dry_run else 'no'}")
-        print("----------------------------------------------------------------------")
-        print("  [r] Run selected action   [p] Refresh probe   [q] Quit")
+        print("\n--- Advanced Options ---")
+        print(f"  1) Install Mode         : {cfg.mode}")
+        print(f"  2) Target Kernel        : {cfg.kernel_release} ({kinfo.effective_backend(cfg.kernel_backend)})")
+        print(f"  3) Kernel Backend       : {cfg.kernel_backend}")
+        print(f"  4) Auto-install Deps    : {'yes' if cfg.install_deps else 'no'}")
+        print(f"  5) Next-Boot Exclusive  : {'yes' if cfg.activate_next_boot else 'no'}")
+        print(f"  6) Mode Key Cycling     : {'yes' if cfg.cycle_mode_key else 'no'}")
+        print(f"  7) Verbose / Dry-Run    : verbose={'yes' if cfg.verbose else 'no'}, dry-run={'yes' if cfg.dry_run else 'no'}")
+        print("  8) Configure next-boot driver only")
+        print("  9) Revert kernel driver only")
+        print("  b) Back")
         try:
-            choice = input("Select [1-8, r, p, q]: ").strip().lower()
+            choice = input("Select [1-9, b]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            print("\nCancelled.")
-            return 0
+            return probe
 
         if choice == "1":
-            cfg.action = cycle_choice([a[0] for a in ACTIONS], cfg.action)
-        elif choice == "2":
             cfg.mode = cycle_choice(MODES, cfg.mode)
-        elif choice == "3":
+        elif choice == "2":
             releases = [k.release for k in probe.kernels] or [cfg.kernel_release]
             cfg.kernel_release = cycle_choice(releases, cfg.kernel_release)
-        elif choice == "4":
+        elif choice == "3":
             cfg.kernel_backend = cycle_choice(BACKENDS, cfg.kernel_backend)
-        elif choice == "5":
+        elif choice == "4":
             cfg.install_deps = not cfg.install_deps
-        elif choice == "6":
+        elif choice == "5":
             cfg.activate_next_boot = not cfg.activate_next_boot
-        elif choice == "7":
+        elif choice == "6":
             cfg.cycle_mode_key = not cfg.cycle_mode_key
-        elif choice == "8":
+        elif choice == "7":
             if not cfg.verbose and not cfg.dry_run:
                 cfg.verbose = True
             elif cfg.verbose and not cfg.dry_run:
@@ -571,27 +573,68 @@ def run_plain_interactive(cfg: InstallConfig, source_dir: pathlib.Path, probe: S
             else:
                 cfg.verbose = False
                 cfg.dry_run = False
-        elif choice == "p":
+        elif choice in ("8", "9"):
+            saved = cfg.action
+            cfg.action = "activate_next_boot" if choice == "8" else "uninstall_kernel"
+            run_pipeline(cfg, probe, source_dir, lambda line, _r: print(line, flush=True), lambda: False)
+            cfg.action = saved
             probe = probe_system("/", shutil.which)
-        elif choice == "q":
+        elif choice == "b":
+            return probe
+        else:
+            print("Invalid selection.")
+
+
+def run_plain_interactive(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemProbe) -> int:
+    """Clean, beginner-friendly plain-text prompt for dumb/narrow/piped terminals."""
+    while True:
+        kinfo = current_kernel_info(probe, cfg.kernel_release)
+        hw = "Supported" if probe.hardware_supported else "UNSUPPORTED"
+        print("\n============================================================")
+        print(" PredatorSense Setup — Acer Predator Helios Neo 16")
+        print("============================================================")
+        print(f" Laptop : {probe.sys_vendor} {probe.product_name} ({hw})")
+        print(f" System : {probe.os_name} | Kernel: {cfg.kernel_release} ({kinfo.effective_backend(cfg.kernel_backend)})")
+        print(f" Auto-install missing build tools: {'ON' if cfg.install_deps else 'OFF'}")
+        print("------------------------------------------------------------")
+        print("  1) Install PredatorSense (Recommended)")
+        print("  2) Update existing installation")
+        print("  3) Check system readiness")
+        print("  4) Uninstall PredatorSense")
+        print("  5) Advanced options")
+        print("  t) Toggle auto-install build tools")
+        print("  q) Quit")
+        try:
+            choice = input("Choose [1-5, t, q]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nCancelled.")
             return 0
-        elif choice == "r":
+
+        if choice in ("1", "2", "3", "4"):
+            cfg.action = {"1": "install", "2": "update", "3": "check", "4": "uninstall"}[choice]
             cancelled = False
-
-            def emit(line: str, _replace: bool) -> None:
-                print(line, flush=True)
-
             try:
-                rc, _, _ = run_pipeline(cfg, probe, source_dir, emit, lambda: cancelled)
+                rc, _, _ = run_pipeline(
+                    cfg,
+                    probe,
+                    source_dir,
+                    lambda line, _r: print(line, flush=True),
+                    lambda: cancelled,
+                )
             except KeyboardInterrupt:
                 cancelled = True
                 print("\n[interrupted]", flush=True)
                 rc = 130
             if rc == 0:
                 probe = probe_system("/", shutil.which)
-            print(f"[status] Action finished with exit code {rc}.", flush=True)
+        elif choice == "5":
+            probe = run_plain_advanced(cfg, source_dir, probe)
+        elif choice == "t":
+            cfg.install_deps = not cfg.install_deps
+        elif choice == "q":
+            return 0
         else:
-            print("Invalid selection. Enter 1-8, r, p, or q.")
+            print("Invalid selection. Enter 1-5, t, or q.")
 
 
 def safe_addstr(win: object, y: int, x: int, text: str, attr: int = 0) -> None:
@@ -637,142 +680,45 @@ def run_curses_tui(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemPr
         c_warn = curses.color_pair(3) if use_color else curses.A_BOLD
         c_err = curses.color_pair(4) | curses.A_BOLD if use_color else curses.A_BOLD
 
-        menu_items = [
-            "action",
-            "mode",
-            "kernel_release",
-            "kernel_backend",
-            "install_deps",
-            "activate_next_boot",
-            "cycle_mode_key",
-            "verbose",
-            "dry_run",
-            "run",
-        ]
         selected = 0
-        logs: list[str] = [
-            "Ready. Configure options on the left, then select [ Run Selected Action ] or press Enter.",
-            "Keys: Up/Down (j/k) Move | Space/Enter Toggle/Run | L Full Log | R Refresh | P Plain Mode | Q Quit",
-        ]
-        log_scroll = 0
+        show_advanced = False
+        running_view = False
         full_log = False
+        log_scroll = 0
         last_rc: Optional[int] = None
+        logs: list[str] = []
 
-        def item_display(key: str) -> tuple[str, str]:
-            if key == "action":
-                return "Action", dict(ACTIONS).get(cfg.action, cfg.action)
-            if key == "mode":
-                return "Install Mode", cfg.mode
-            if key == "kernel_release":
-                return "Target Kernel", cfg.kernel_release
-            if key == "kernel_backend":
-                return "Kernel Backend", cfg.kernel_backend
-            if key == "install_deps":
-                return "Install Deps", "ON" if cfg.install_deps else "OFF"
-            if key == "activate_next_boot":
-                return "Next-Boot Exclusive", "ON" if cfg.activate_next_boot else "OFF"
-            if key == "cycle_mode_key":
-                return "Mode Key Cycling", "ON" if cfg.cycle_mode_key else "OFF"
-            if key == "verbose":
-                return "Verbose Logs", "ON" if cfg.verbose else "OFF"
-            if key == "dry_run":
-                return "Dry Run", "ON" if cfg.dry_run else "OFF"
-            return ">>> EXECUTE <<<", f"Run {cfg.action}"
-
-        def toggle_item(key: str) -> bool:
-            if key == "action":
-                cfg.action = cycle_choice([a[0] for a in ACTIONS], cfg.action)
-            elif key == "mode":
-                cfg.mode = cycle_choice(MODES, cfg.mode)
-            elif key == "kernel_release":
-                releases = [k.release for k in probe.kernels] or [cfg.kernel_release]
-                cfg.kernel_release = cycle_choice(releases, cfg.kernel_release)
-            elif key == "kernel_backend":
-                cfg.kernel_backend = cycle_choice(BACKENDS, cfg.kernel_backend)
-            elif key == "install_deps":
-                cfg.install_deps = not cfg.install_deps
-            elif key == "activate_next_boot":
-                cfg.activate_next_boot = not cfg.activate_next_boot
-            elif key == "cycle_mode_key":
-                cfg.cycle_mode_key = not cfg.cycle_mode_key
-            elif key == "verbose":
-                cfg.verbose = not cfg.verbose
-            elif key == "dry_run":
-                cfg.dry_run = not cfg.dry_run
-            elif key == "run":
-                return True
-            return False
-
-        def draw() -> None:
-            stdscr.erase()  # type: ignore[attr-defined]
-            h, w = stdscr.getmaxyx()  # type: ignore[attr-defined]
-            if w < 64 or h < 18:
-                safe_addstr(stdscr, 0, 0, f"Terminal too small ({w}x{h}; need >= 64x18).", c_warn)
-                safe_addstr(stdscr, 1, 0, "Resize window, or press 'p' for plain mode / 'q' to quit.")
-                stdscr.refresh()  # type: ignore[attr-defined]
-                return
-
-            title = f" PredatorSense Control Suite Installer — {probe.os_name} "
-            safe_addstr(stdscr, 0, 0, title.ljust(w - 1), c_hdr | curses.A_REVERSE)
-
-            if full_log:
-                safe_addstr(stdscr, 1, 1, "LIVE LOG VIEW (PgUp/PgDn scroll, L back, Q quit)", c_hdr)
-                view_h = max(1, h - 3)
-                start = max(0, len(logs) - view_h - log_scroll)
-                for row, line in enumerate(logs[start : start + view_h]):
-                    attr = c_err if "[hint]" in line or "[error]" in line else (c_ok if "Completed" in line else 0)
-                    safe_addstr(stdscr, 2 + row, 1, line, attr)
-                stdscr.refresh()  # type: ignore[attr-defined]
-                return
-
-            left_w = min(44, max(34, w // 2 - 2))
-            right_x = left_w + 2
-            right_w = w - right_x - 1
-
-            safe_addstr(stdscr, 2, 1, "Settings & Action", c_hdr)
-            for idx, key in enumerate(menu_items):
-                label, val = item_display(key)
-                row_y = 3 + idx
-                if row_y >= h - 2:
-                    break
-                prefix = "> " if idx == selected else "  "
-                line = f"{prefix}{label:<19} : {val}"
-                attr = curses.A_REVERSE if idx == selected else (c_ok if key == "run" else 0)
-                safe_addstr(stdscr, row_y, 1, line[:left_w], attr)
-
-            # Right top: System probe
+        def current_rows() -> list[tuple[str, str, str]]:
+            if not show_advanced:
+                return [
+                    ("act:install", "Install PredatorSense", "Driver, fan/RGB service & app"),
+                    ("act:update", "Update PredatorSense", "Rebuild & keep saved settings"),
+                    ("act:check", "Check System Readiness", "Read-only diagnostic check"),
+                    ("act:uninstall", "Uninstall PredatorSense", "Restore system defaults"),
+                    ("opt:install_deps", f"Auto-install build tools: {'ON' if cfg.install_deps else 'OFF'}", "Recommended on fresh setups"),
+                    ("nav:advanced", "Advanced Options...", "Kernel target, C/Rust, dry-run"),
+                ]
             kinfo = current_kernel_info(probe, cfg.kernel_release)
-            hw_status = "OK" if probe.hardware_supported else "UNSUPPORTED"
-            status_lines = [
-                ("System & Preflight Probe", c_hdr),
-                (f"HW   : {probe.sys_vendor} {probe.product_name} [{hw_status}]", c_ok if probe.hardware_supported else c_err),
-                (f"Pkg  : {probe.pkg_manager} | Systemd: {'yes' if probe.systemd_running else 'NO'}", 0 if probe.systemd_running else c_err),
-                (f"Kern : {cfg.kernel_release} -> {kinfo.effective_backend(cfg.kernel_backend)}", c_ok if kinfo.has_build else c_err),
-                (f"WMI  : active={probe.active_wmi_driver} | exclusive={'yes' if probe.exclusive_conf else 'no'}", c_warn if probe.active_wmi_driver == "acer_wmi" else c_ok),
-                (f"SecB : {probe.secure_boot} | GTK4: {probe.gtk4_version}", c_ok if "missing" not in probe.gtk4_version else c_warn),
+            return [
+                ("nav:back", "< Back to Simple Setup", ""),
+                ("opt:mode", f"Install Mode        : {cfg.mode}", "kernel (full) or userspace"),
+                ("opt:kernel", f"Target Kernel       : {cfg.kernel_release}", kinfo.effective_backend(cfg.kernel_backend)),
+                ("opt:backend", f"Kernel Backend      : {cfg.kernel_backend}", "auto, c (fallback), or rust"),
+                ("opt:install_deps", f"Auto-install Deps   : {'ON' if cfg.install_deps else 'OFF'}", "Install packages if missing"),
+                ("opt:nextboot", f"Next-Boot Exclusive : {'ON' if cfg.activate_next_boot else 'OFF'}", "Switch from stock acer_wmi"),
+                ("opt:modekey", f"Mode Key Cycling    : {'ON' if cfg.cycle_mode_key else 'OFF'}", "Cycle power profiles on press"),
+                ("opt:verbose", f"Verbose Logs        : {'ON' if cfg.verbose else 'OFF'}", "Show executed commands"),
+                ("opt:dryrun", f"Dry Run             : {'ON' if cfg.dry_run else 'OFF'}", "Preview commands only"),
+                ("act:activate_next_boot", "Run Next-Boot Setup Only", "Blacklist acer_wmi & load module"),
+                ("act:uninstall_kernel", "Revert Kernel Driver Only", "Restore previous WMI module"),
             ]
-            for i, (txt, attr) in enumerate(status_lines):
-                safe_addstr(stdscr, 2 + i, right_x, txt[:right_w], attr)
 
-            # Live logs panel below probe
-            log_top = 9
-            safe_addstr(stdscr, log_top, right_x, "Live Logs (PgUp/PgDn scroll, L expand)", c_hdr)
-            log_h = max(1, h - log_top - 3)
-            start = max(0, len(logs) - log_h - log_scroll)
-            for row, line in enumerate(logs[start : start + log_h]):
-                attr = c_err if ("[hint]" in line or "[error]" in line) else (c_ok if "Completed" in line else 0)
-                safe_addstr(stdscr, log_top + 1 + row, right_x, line[:right_w], attr)
-
-            footer = " Up/Down:Nav  Space/Enter:Toggle/Run  L:Logs  R:Probe  P:Plain  Q:Quit "
-            if last_rc is not None:
-                footer = f" Last exit: {last_rc} | " + footer
-            safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), c_hdr | curses.A_REVERSE)
-            stdscr.refresh()  # type: ignore[attr-defined]
-
-        def execute_selected() -> None:
-            nonlocal last_rc, log_scroll, probe
+        def execute_action(action_name: str) -> None:
+            nonlocal last_rc, log_scroll, probe, running_view
+            cfg.action = action_name
             logs.clear()
             log_scroll = 0
+            running_view = True
             cancelled = False
 
             def emit(line: str, replace_last: bool) -> None:
@@ -800,35 +746,142 @@ def run_curses_tui(cfg: InstallConfig, source_dir: pathlib.Path, probe: SystemPr
             probe = probe_system("/", shutil.which)
             draw()
 
+        def draw() -> None:
+            stdscr.erase()  # type: ignore[attr-defined]
+            h, w = stdscr.getmaxyx()  # type: ignore[attr-defined]
+            if w < 64 or h < 18:
+                safe_addstr(stdscr, 0, 0, f"Terminal too small ({w}x{h}; need >= 64x18).", c_warn)
+                safe_addstr(stdscr, 1, 0, "Resize window, or press 'p' for plain mode / 'q' to quit.")
+                stdscr.refresh()  # type: ignore[attr-defined]
+                return
+
+            title = " PredatorSense Setup — Acer Predator Helios Neo 16 "
+            safe_addstr(stdscr, 0, 0, title.ljust(w - 1), c_hdr | curses.A_REVERSE)
+
+            if full_log or running_view:
+                header = " Installation Progress (PgUp/PgDn scroll, Enter/Esc back) " if not full_log else " Full Log (L back, PgUp/PgDn scroll) "
+                safe_addstr(stdscr, 2, 1, header, c_hdr)
+                view_h = max(1, h - 5)
+                start = max(0, len(logs) - view_h - log_scroll)
+                for row, line in enumerate(logs[start : start + view_h]):
+                    attr = c_err if ("[hint]" in line or "[error]" in line) else (c_ok if ("==> Done." in line or "[note]" in line) else 0)
+                    safe_addstr(stdscr, 3 + row, 2, line, attr)
+                if last_rc is None:
+                    footer = " Running... Press C to cancel "
+                elif last_rc == 0:
+                    footer = " Finished! Press Enter or B to go back | Q to quit "
+                else:
+                    footer = f" Failed (exit {last_rc}) — see hints above | Enter/B: Back | Q: Quit "
+                safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), c_hdr | curses.A_REVERSE)
+                stdscr.refresh()  # type: ignore[attr-defined]
+                return
+
+            kinfo = current_kernel_info(probe, cfg.kernel_release)
+            hw_txt = f"{probe.sys_vendor} {probe.product_name} ({'Supported' if probe.hardware_supported else 'UNSUPPORTED'})"
+            safe_addstr(stdscr, 2, 2, f"Laptop : {hw_txt}", c_ok if probe.hardware_supported else c_err)
+            driver_txt = kinfo.effective_backend(cfg.kernel_backend) if cfg.mode == "kernel" else "Userspace only"
+            safe_addstr(stdscr, 3, 2, f"System : {probe.os_name}  |  Driver: {driver_txt}", c_ok if kinfo.has_build else c_err)
+            if probe.active_wmi_driver == "acer_wmi":
+                safe_addstr(stdscr, 4, 2, "Note   : Stock acer_wmi is active now; reboot once after install.", c_warn)
+            elif probe.installed_service:
+                safe_addstr(stdscr, 4, 2, "Status : PredatorSense is installed.", c_ok)
+            else:
+                safe_addstr(stdscr, 4, 2, "Status : Ready to install.", 0)
+
+            rows = current_rows()
+            section = "Advanced Options" if show_advanced else "Choose an action"
+            safe_addstr(stdscr, 6, 2, section, c_hdr)
+
+            for idx, (key, label, desc) in enumerate(rows):
+                y = 7 + idx
+                if y >= h - 3:
+                    break
+                is_sel = idx == selected
+                prefix = "> " if is_sel else "  "
+                line = f"{prefix}{label}"
+                if desc and w >= 78:
+                    line = f"{line:<38}  {desc}"
+                attr = curses.A_REVERSE if is_sel else (c_ok if key == "act:install" else 0)
+                safe_addstr(stdscr, y, 2, line, attr)
+
+            if logs:
+                safe_addstr(stdscr, h - 3, 2, f"Last: {logs[-1]}", c_ok if last_rc == 0 else (c_err if last_rc else 0))
+
+            footer = " Up/Down:Move  Enter/Space:Select  A:Advanced  P:Plain  Q:Quit "
+            safe_addstr(stdscr, h - 1, 0, footer.ljust(w - 1), c_hdr | curses.A_REVERSE)
+            stdscr.refresh()  # type: ignore[attr-defined]
+
         while True:
+            rows = current_rows()
+            if selected >= len(rows):
+                selected = max(0, len(rows) - 1)
             draw()
             ch = stdscr.getch()  # type: ignore[attr-defined]
             if ch == -1:
                 continue
-            if ch in (ord("q"), ord("Q"), 27):
-                if full_log:
+
+            if running_view or full_log:
+                if ch in (ord("q"), ord("Q")):
+                    return 0
+                if ch == curses.KEY_PPAGE or ch == ord("u"):
+                    log_scroll = min(max(0, len(logs) - 4), log_scroll + 5)
+                elif ch == curses.KEY_NPAGE or ch == ord("d"):
+                    log_scroll = max(0, log_scroll - 5)
+                elif ch in (ord("l"), ord("L")) and full_log:
                     full_log = False
+                elif ch in (10, 13, curses.KEY_ENTER, ord("b"), ord("B"), 27):
+                    running_view = False
+                    full_log = False
+                continue
+
+            if ch in (ord("q"), ord("Q"), 27):
+                if show_advanced:
+                    show_advanced = False
+                    selected = 0
                 else:
                     return 0
             elif ch in (ord("p"), ord("P")):
                 switch_to_plain = True
                 return 0
+            elif ch in (ord("a"), ord("A")):
+                show_advanced = not show_advanced
+                selected = 0
             elif ch in (ord("l"), ord("L")):
-                full_log = not full_log
+                if logs:
+                    full_log = True
             elif ch in (ord("r"), ord("R")):
                 probe = probe_system("/", shutil.which)
-                logs.append("[probe] System probe refreshed.")
             elif ch in (curses.KEY_UP, ord("k"), ord("K")):
-                selected = (selected - 1) % len(menu_items)
+                selected = (selected - 1) % len(rows)
             elif ch in (curses.KEY_DOWN, ord("j"), ord("J")):
-                selected = (selected + 1) % len(menu_items)
-            elif ch == curses.KEY_PPAGE or ch == ord("u"):
-                log_scroll = min(max(0, len(logs) - 4), log_scroll + 5)
-            elif ch == curses.KEY_NPAGE or ch == ord("d"):
-                log_scroll = max(0, log_scroll - 5)
+                selected = (selected + 1) % len(rows)
             elif ch in (ord(" "), 10, 13, curses.KEY_ENTER):
-                if toggle_item(menu_items[selected]):
-                    execute_selected()
+                key = rows[selected][0]
+                if key == "nav:advanced":
+                    show_advanced = True
+                    selected = 0
+                elif key == "nav:back":
+                    show_advanced = False
+                    selected = 0
+                elif key == "opt:install_deps":
+                    cfg.install_deps = not cfg.install_deps
+                elif key == "opt:mode":
+                    cfg.mode = cycle_choice(MODES, cfg.mode)
+                elif key == "opt:kernel":
+                    releases = [k.release for k in probe.kernels] or [cfg.kernel_release]
+                    cfg.kernel_release = cycle_choice(releases, cfg.kernel_release)
+                elif key == "opt:backend":
+                    cfg.kernel_backend = cycle_choice(BACKENDS, cfg.kernel_backend)
+                elif key == "opt:nextboot":
+                    cfg.activate_next_boot = not cfg.activate_next_boot
+                elif key == "opt:modekey":
+                    cfg.cycle_mode_key = not cfg.cycle_mode_key
+                elif key == "opt:verbose":
+                    cfg.verbose = not cfg.verbose
+                elif key == "opt:dryrun":
+                    cfg.dry_run = not cfg.dry_run
+                elif key.startswith("act:"):
+                    execute_action(key.split(":", 1)[1])
 
     try:
         rc = curses.wrapper(_main)
@@ -850,6 +903,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--kernel-release", default=os.uname().release)
     parser.add_argument("--kernel-backend", choices=BACKENDS, default="auto")
     parser.add_argument("--install-deps", action="store_true")
+    parser.add_argument("--no-install-deps", action="store_true")
     parser.add_argument("--no-activate-next-boot", action="store_true")
     parser.add_argument("--no-mode-cycle", action="store_true")
     parser.add_argument("--verbose", action="store_true")
@@ -860,12 +914,18 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     source_dir = pathlib.Path(args.source_dir).resolve()
     probe = probe_system("/", shutil.which)
+    install_deps = True if not args.non_interactive else False
+    if args.install_deps:
+        install_deps = True
+    if args.no_install_deps:
+        install_deps = False
+
     cfg = InstallConfig(
         action=args.action,
         mode=args.mode,
         kernel_release=args.kernel_release,
         kernel_backend=args.kernel_backend,
-        install_deps=args.install_deps,
+        install_deps=install_deps,
         activate_next_boot=not args.no_activate_next_boot,
         cycle_mode_key=not args.no_mode_cycle,
         verbose=args.verbose,

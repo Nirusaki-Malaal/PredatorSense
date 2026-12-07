@@ -59,12 +59,12 @@ def test_probe_and_commands():
 
         nobara_k = tui.current_kernel_info(probe, "7.3.4-202.nobara.fc44.x86_64")
         assert nobara_k.has_build and nobara_k.has_modern_wmi and not nobara_k.has_rust_meta
-        assert nobara_k.effective_backend("auto") == "c (fallback)"
-        assert nobara_k.effective_backend("rust") == "rust (missing libkernel.rmeta)"
+        assert "C driver" in nobara_k.effective_backend("auto")
+        assert "missing libkernel.rmeta" in nobara_k.effective_backend("rust")
 
         arch_k = tui.current_kernel_info(probe, "7.3.6-arch1-2")
-        assert arch_k.effective_backend("auto") == "rust"
-        assert arch_k.effective_backend("c") == "c"
+        assert "Rust driver" in arch_k.effective_backend("auto")
+        assert "C driver" in arch_k.effective_backend("c")
 
         # Unsupported hardware detection
         (r / "sys/class/dmi/id/product_name").write_text("Predator PHN16-72\n")
@@ -194,16 +194,16 @@ def run_in_pty(env_overrides: dict[str, str], args: list[str], rows: int, cols: 
 
 
 def test_pty_modes():
-    # A. Dumb terminal (TERM=dumb)
+    # A. Dumb terminal (TERM=dumb): toggle deps, open advanced submenu & dry-run, run install dry-run, quit
     rc, out = run_in_pty(
         {"TERM": "dumb", "NO_COLOR": "1"},
         ["--dry-run"],
         24,
         80,
-        [(0.2, b"1\n"), (0.3, b"2\n"), (0.4, b"4\n"), (0.5, b"5\n"), (0.6, b"6\n"), (0.7, b"7\n"), (0.8, b"r\n"), (1.1, b"q\n")],
+        [(0.2, b"t\n"), (0.3, b"5\n"), (0.4, b"3\n"), (0.5, b"b\n"), (0.6, b"1\n"), (0.9, b"q\n")],
     )
     assert rc == 0, f"TERM=dumb exited {rc}: {out}"
-    assert "Plain / Dumb-Terminal Mode" in out
+    assert "PredatorSense Setup" in out
     assert "[dry-run]" in out
     assert "\x1b[?1049h" not in out, "Dumb terminal must not receive alternate-screen ANSI escapes"
 
@@ -213,25 +213,25 @@ def test_pty_modes():
         ["--dry-run"],
         12,
         40,
-        [(0.25, b"r\n"), (0.5, b"q\n")],
+        [(0.25, b"1\n"), (0.5, b"q\n")],
     )
-    assert rc == 0 and "Plain / Dumb-Terminal Mode" in out and "[dry-run]" in out
+    assert rc == 0 and "PredatorSense Setup" in out and "[dry-run]" in out
 
-    # C. Full curses TUI (100x32) + navigation + SIGWINCH tiny/restore + full log + dry-run
+    # C. Full curses TUI (100x32) + navigation + SIGWINCH tiny/restore + advanced + dry-run
     rc, out = run_in_pty(
         {"TERM": "xterm-256color"},
         ["--dry-run"],
         32,
         100,
         [
-            (0.25, b"j"),             # move down
-            (0.35, b" "),             # toggle install mode
-            (0.45, b"R"),             # refresh probe
+            (0.25, b"a"),             # open advanced
+            (0.35, b"j"),             # move down
+            (0.45, b" "),             # toggle mode
             (0.55, b"__RESIZE_SMALL__"),
             (0.70, b"__RESIZE_LARGE__"),
-            (0.85, b"l"),             # expand full log
-            (0.95, b"l"),             # back to split view
-            (1.05, b"jjjjjjjj\n"),    # move to EXECUTE and run dry-run
+            (0.85, b"a"),             # back to simple view
+            (0.95, b"\n"),            # execute Install PredatorSense (dry-run)
+            (1.25, b"\n"),            # back from progress view
             (1.40, b"q"),             # quit
         ],
     )
@@ -247,7 +247,7 @@ def test_pty_modes():
         100,
         [(0.25, b"p"), (0.50, b"q\n")],
     )
-    assert rc == 0 and "Plain / Dumb-Terminal Mode" in out and "Traceback" not in out
+    assert rc == 0 and "PredatorSense Setup" in out and "Traceback" not in out
 
     # D2. Monochrome vt100 + NO_COLOR in curses PTY
     rc, out = run_in_pty(
@@ -265,9 +265,9 @@ def test_pty_modes():
         ["--dry-run"],
         28,
         90,
-        [(0.25, b"r\n"), (0.50, b"q\n")],
+        [(0.25, b"1\n"), (0.50, b"q\n")],
     )
-    assert rc == 0 and "Plain / Dumb-Terminal Mode" in out and "Traceback" not in out
+    assert rc == 0 and "PredatorSense Setup" in out and "Traceback" not in out
 
     # D3. Missing sudo executable handled cleanly without crash
     assert tui.ensure_sudo(False) is True
@@ -319,7 +319,7 @@ def test_real_preflight_integration():
     )
     assert res_bad.returncode != 0
     assert "[hint]" in res_bad.stdout
-    assert "[log] Full log saved to:" in res_bad.stdout
+    assert "[log] Saved to:" in res_bad.stdout
 
     # H. bootstrap.sh -> TUI PTY launch and exit
     master, slave = pty.openpty()
@@ -356,6 +356,7 @@ def test_real_preflight_integration():
     boot_txt = boot_out.decode("utf-8", errors="replace")
     assert rc_boot == 0, f"bootstrap.sh PTY failed rc={rc_boot}: {boot_txt}"
     assert "unbound variable" not in boot_txt and "Traceback" not in boot_txt
+    assert "PredatorSense Setup" in boot_txt
 
     print("Real preflight & error-diagnosis integration tests passed.")
 
