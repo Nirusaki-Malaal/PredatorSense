@@ -269,15 +269,33 @@ def test_pty_modes():
     )
     assert rc == 0 and "PredatorSense Setup" in out and "Traceback" not in out
 
-    # D3. Missing sudo executable handled cleanly without crash
-    assert tui.ensure_sudo(False) is True
+    # D3. Missing sudo executable handled cleanly without crash + SudoSession askpass server
+    sess = tui.ensure_sudo(False)
+    assert sess is not None
+    sess.close()
     orig_path = os.environ.get("PATH", "")
     os.environ["PATH"] = ""
     try:
         if os.geteuid() != 0:
-            assert tui.ensure_sudo(True) is False
+            assert tui.ensure_sudo(True) is None
     finally:
         os.environ["PATH"] = orig_path
+
+    ask_sess = tui.SudoSession("test-secret-pw")
+    try:
+        assert ask_sess.askpass_path is not None and ask_sess.askpass_path.exists()
+        assert (ask_sess.askpass_path.parent.stat().st_mode & 0o777) == 0o700
+        out_pw = subprocess.check_output(
+            [str(ask_sess.askpass_path)],
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            text=True,
+        )
+        assert out_pw == "test-secret-pw\n"
+    finally:
+        ask_dir = ask_sess.askpass_path.parent
+        ask_sess.close()
+        assert not ask_dir.exists()
 
     # E. Piped non-TTY stdin with invalid input spam + EOF
     res = subprocess.run(

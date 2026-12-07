@@ -8,15 +8,19 @@ import argparse
 from dataclasses import dataclass, field
 import datetime
 import errno
+import getpass
 import os
 import pathlib
 import re
 import selectors
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Callable, Optional
 
@@ -324,12 +328,17 @@ def stream_process(
     cwd: pathlib.Path,
     on_line: Callable[[str, bool], None],
     cancel_check: Callable[[], bool],
+    extra_env: Optional[dict[str, str]] = None,
 ) -> int:
     """Run argv, streaming lines (with CR overwrite flag) and honoring cancellation."""
     env = os.environ.copy()
     env["TERM"] = "dumb"
     env["NO_COLOR"] = "1"
     env["CARGO_TERM_COLOR"] = "never"
+    if extra_env:
+        env.update(extra_env)
+    if argv and argv[0] == "sudo" and env.get("SUDO_ASKPASS") and "-A" not in argv[1:3]:
+        argv = ["sudo", "-A", *argv[1:]]
 
     proc = subprocess.Popen(
         argv,
@@ -420,26 +429,134 @@ def stream_process(
             proc.stdout.close()
 
 
+class SudoSession:
+    """In-memory SUDO_ASKPASS Unix-socket provider for detached-session sudo."""
+
+    def __init__(self, secret: Optional[str] = None) -> None:
+        self._secret = secret
+        self._dir: Optional[pathlib.Path] = None
+        self._sock: Optional[socket.socket] = None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.askpass_path: Optional[pathlib.Path] = None
+        if secret is not None:
+            self._start()
+
+    def _start(self) -> None:
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="predator-ask-"))
+        os.chmod(tmp, 0o700)
+        sock_path = tmp / "ask.sock"
+        ask_path = tmp / "askpass.py"
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        srv.listen(4)
+        srv.settimeout(0.2)
+
+        ask_path.write_text(
+            f"#!{sys.executable}\n"
+            "import socket, sys\n"
+            f"s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            f"s.connect({repr(str(sock_path))})\n"
+            "data = s.recv(4096)\n"
+            "s.close()\n"
+            "sys.stdout.buffer.write(data)\n",
+            encoding="utf-8",
+        )
+        os.chmod(ask_path, 0o700)
+
+        def serve() -> None:
+            while not self._stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    if hasattr(socket, "SO_PEERCRED"):
+                        creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+                        _, uid, _ = struct.unpack("3i", creds)
+                        if uid != os.getuid():
+                            continue
+                    if self._secret is not None:
+                        conn.sendall((self._secret + "\n").encode("utf-8"))
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        self._dir = tmp
+        self._sock = srv
+        self.askpass_path = ask_path
+        self._thread = threading.Thread(target=serve, daemon=True)
+        self._thread.start()
+
+    def env(self) -> dict[str, str]:
+        if self.askpass_path:
+            return {"SUDO_ASKPASS": str(self.askpass_path)}
+        return {}
+
+    def close(self) -> None:
+        self._stop.set()
+        self._secret = None
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        if self._dir is not None and self._dir.exists():
+            shutil.rmtree(self._dir, ignore_errors=True)
+
+
 def ensure_sudo(
     need_sudo: bool,
     leave_curses: Optional[Callable[[], None]] = None,
     enter_curses: Optional[Callable[[], None]] = None,
-) -> bool:
+) -> Optional[SudoSession]:
     if not need_sudo or os.geteuid() == 0:
-        return True
+        return SudoSession(None)
     try:
-        if subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            return True
+        # Probe in detached session (matches stream_process + tty_tickets behavior).
+        if (
+            subprocess.run(
+                ["sudo", "-n", "true"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            ).returncode
+            == 0
+        ):
+            return SudoSession(None)
     except OSError:
-        return False
+        return None
+
     if leave_curses:
         leave_curses()
     try:
-        print("\n[PredatorSense] Enter your sudo password to install system files:")
-        res = subprocess.run(["sudo", "-v"])
-        return res.returncode == 0
-    except (KeyboardInterrupt, OSError):
-        return False
+        print("\n[PredatorSense] Root privileges are required for system installation.")
+        for attempt in range(3):
+            pw = getpass.getpass("[PredatorSense] Sudo password (hidden, Ctrl+C to cancel): ")
+            if not pw:
+                return None
+            check = subprocess.run(
+                ["sudo", "-S", "-k", "-v"],
+                input=pw + "\n",
+                text=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if check.returncode == 0:
+                return SudoSession(pw)
+            if attempt < 2:
+                print("[PredatorSense] Incorrect password, try again.")
+        return None
+    except (KeyboardInterrupt, EOFError, OSError):
+        return None
     finally:
         if enter_curses:
             enter_curses()
@@ -493,6 +610,7 @@ def run_pipeline(
                 pass
         emit(text, replace_last)
 
+    sudo_session: Optional[SudoSession] = None
     try:
         if cfg.dry_run:
             record(f"[dry-run] Hardware: {probe.sys_vendor} {probe.product_name} (supported={probe.hardware_supported})", False)
@@ -500,15 +618,18 @@ def run_pipeline(
                 record(f"[dry-run {idx}/{len(cmds)}] {label}: {' '.join(argv)}", False)
             return 0, captured, log_path
 
-        if needs_sudo and not ensure_sudo(True, leave_curses, enter_curses):
-            record("[error] sudo authentication failed or was cancelled.", False)
-            return 1, captured, log_path
+        if needs_sudo:
+            sudo_session = ensure_sudo(True, leave_curses, enter_curses)
+            if sudo_session is None:
+                record("[error] sudo authentication failed or was cancelled.", False)
+                return 1, captured, log_path
 
+        extra_env = sudo_session.env() if sudo_session else {}
         for idx, (label, argv, _) in enumerate(cmds, 1):
             record(f"==> [{idx}/{len(cmds)}] {label}", False)
             if cfg.verbose:
                 record(f"$ {' '.join(argv)}", False)
-            rc = stream_process(argv, source_dir, record, cancel_check)
+            rc = stream_process(argv, source_dir, record, cancel_check, extra_env=extra_env)
             if rc != 0:
                 for hint in diagnose_failure(captured, rc, cfg, probe):
                     record(f"[hint] {hint}", False)
@@ -523,6 +644,8 @@ def run_pipeline(
             record(f"[log] Log saved: {log_path}", False)
         return 0, captured, log_path
     finally:
+        if sudo_session is not None:
+            sudo_session.close()
         if log_fh is not None:
             log_fh.close()
 

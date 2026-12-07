@@ -46,12 +46,19 @@ done
 [[ $(uname -s) == Linux ]] || { echo 'Linux is required.' >&2; exit 1; }
 [[ "$kernel" =~ ^[[:alnum:]_.+-]+$ ]] || { echo 'Invalid kernel release' >&2; exit 2; }
 [[ "$backend" == auto || "$backend" == rust || "$backend" == c ]] || { echo 'Invalid kernel backend (expected auto, rust, or c)' >&2; exit 2; }
+run_sudo() {
+    if [[ -n "${SUDO_ASKPASS:-}" ]]; then
+        sudo -A "$@"
+    else
+        sudo "$@"
+    fi
+}
 if ((install_deps && !check)); then
     ((EUID!=0)) || { echo 'Run as a regular user; sudo is used only for system installation.' >&2; exit 1; }
-    if command -v pacman >/dev/null; then sudo pacman -S --needed --noconfirm base-devel rust gtk4 pkgconf clang python dkms openssl mokutil;
-    elif command -v apt-get >/dev/null; then sudo apt-get update; sudo apt-get install -y build-essential cargo rustc libgtk-4-dev pkg-config libclang-dev python3 dkms openssl mokutil;
-    elif command -v dnf >/dev/null; then sudo dnf install -y gcc gcc-c++ cargo rust gtk4-devel pkgconf-pkg-config clang-devel python3 dkms openssl mokutil make;
-    elif command -v zypper >/dev/null; then sudo zypper --non-interactive install gcc gcc-c++ cargo rust gtk4-devel pkgconf-pkg-config clang-devel python3 dkms openssl mokutil make;
+    if command -v pacman >/dev/null; then run_sudo pacman -S --needed --noconfirm base-devel rust gtk4 pkgconf clang python dkms openssl mokutil;
+    elif command -v apt-get >/dev/null; then run_sudo apt-get update; run_sudo apt-get install -y build-essential cargo rustc libgtk-4-dev pkg-config libclang-dev python3 dkms openssl mokutil;
+    elif command -v dnf >/dev/null; then run_sudo dnf install -y gcc gcc-c++ cargo rust gtk4-devel pkgconf-pkg-config clang-devel python3 dkms openssl mokutil make;
+    elif command -v zypper >/dev/null; then run_sudo zypper --non-interactive install gcc gcc-c++ cargo rust gtk4-devel pkgconf-pkg-config clang-devel python3 dkms openssl mokutil make;
     else echo 'No supported package manager found. Install prerequisites using your distribution.' >&2; exit 1; fi
 fi
 missing=0
@@ -106,4 +113,4 @@ printf 'Preflight passed: %s (%s), kernel %s, GTK %s\n' "$mode" "$backend" "$ker
 ((EUID!=0)) || { echo 'Run as a regular user so Cargo dependencies are not built as root.' >&2; exit 1; }
 cargo build --manifest-path "$source_dir/Cargo.toml" --workspace --release --locked
 if [[ "$mode" == kernel ]]; then BINDGEN="$bindgen" "$source_dir/scripts/build-kernel.sh" "$kernel" "$backend"; fi
-sudo bash "$source_dir/scripts/install-system.sh" "$source_dir" "$mode" "$(id -un)" "$kernel" "$bindgen" "$backend" "$activate_next_boot" "$cycle_mode_key"
+run_sudo bash "$source_dir/scripts/install-system.sh" "$source_dir" "$mode" "$(id -un)" "$kernel" "$bindgen" "$backend" "$activate_next_boot" "$cycle_mode_key"
