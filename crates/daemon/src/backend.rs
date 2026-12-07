@@ -198,11 +198,7 @@ impl Manager {
             self.dirty = false;
         }
     }
-    fn write(&self, feature: &str, value: &str) -> Result<(), String> {
-        validate(feature, value)?;
-        if feature == "profile" && !self.cached.choices.iter().any(|choice| choice == value) {
-            return Err("Profile unsupported by firmware".into());
-        }
+    fn write_raw(&self, feature: &str, value: &str) -> Result<(), String> {
         let path = self
             .paths
             .get(feature)
@@ -222,6 +218,27 @@ impl Manager {
             }
         }
         unreachable!()
+    }
+    fn write(&self, feature: &str, value: &str) -> Result<(), String> {
+        validate(feature, value)?;
+        if feature == "profile" && !self.cached.choices.iter().any(|choice| choice == value) {
+            return Err("Profile unsupported by firmware".into());
+        }
+        self.write_raw(feature, value)?;
+        // Method 20 mode=0 (Static) reads actual zone LEDs from Method 6 on PHN16-71,
+        // so mirror Static four_zone_mode colours into per_zone_mode to update hardware LEDs.
+        if feature == "four_zone_mode" && self.paths.contains_key("per_zone_mode") {
+            let fields: Vec<u32> = value
+                .split(',')
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            if fields.len() == 7 && fields[0] == 0 {
+                let hex = format!("{:02x}{:02x}{:02x}", fields[4], fields[5], fields[6]);
+                let zones = format!("{hex},{hex},{hex},{hex},{}", fields[2]);
+                self.write_raw("per_zone_mode", &zones)?;
+            }
+        }
+        Ok(())
     }
     fn remember(&mut self, feature: &str, value: &str) {
         self.cached.values.insert(feature.into(), value.into());

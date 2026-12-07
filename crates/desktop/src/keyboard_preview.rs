@@ -199,7 +199,7 @@ fn transform(width: i32, height: i32) -> (f64, f64, f64) {
 }
 pub fn new(
     state: Rc<RefCell<Lighting>>,
-    on_click: impl Fn(usize, i32, i32, i32) + 'static,
+    on_click: impl Fn(usize, i32, i32, i32, i32) + 'static,
 ) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_height(275)
@@ -305,7 +305,13 @@ pub fn new(
             let zone = ((x - ox) / scale / WIDTH * 4.0).clamp(0.0, 3.0) as usize + 1;
             click_state.borrow_mut().selected = zone;
             area.queue_draw();
-            on_click(zone, x.round() as i32, y.round() as i32, area.height());
+            on_click(
+                zone,
+                x.round() as i32,
+                y.round() as i32,
+                area.width(),
+                area.height(),
+            );
         }
     });
     area.add_controller(click);

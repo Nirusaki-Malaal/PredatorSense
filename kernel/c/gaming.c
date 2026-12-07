@@ -393,6 +393,24 @@ static int effect_write(struct predator_state *s, const struct keyboard_state *k
 	return status == 0 ? 0 : -EIO;
 }
 
+static int write_zone_colors(struct predator_state *s, const u64 colors[4])
+{
+	int i, ret;
+
+	for (i = 0; i < 4; i++) {
+		u8 bytes[4] = {
+			(u8)(1U << i),
+			(u8)(colors[i] >> 16),
+			(u8)(colors[i] >> 8),
+			(u8)colors[i],
+		};
+		ret = predator_wmi_procedure(s, EP_GAMING, 6, bytes, sizeof(bytes));
+		if (ret < 0)
+			return ret;
+	}
+	return 0;
+}
+
 int predator_keyboard_set(struct predator_state *s, struct keyboard_state kb)
 {
 	int i, ret;
@@ -412,17 +430,9 @@ int predator_keyboard_set(struct predator_state *s, struct keyboard_state kb)
 		ret = effect_write(s, &st);
 		if (ret < 0)
 			return ret;
-		for (i = 0; i < 4; i++) {
-			u8 bytes[4] = {
-				(u8)(1U << i),
-				(u8)(kb.colors[i] >> 16),
-				(u8)(kb.colors[i] >> 8),
-				(u8)kb.colors[i],
-			};
-			ret = predator_wmi_procedure(s, EP_GAMING, 6, bytes, sizeof(bytes));
-			if (ret < 0)
-				return ret;
-		}
+		ret = write_zone_colors(s, kb.colors);
+		if (ret < 0)
+			return ret;
 	} else {
 		switch (kb.mode) {
 		case 0:
@@ -450,6 +460,16 @@ int predator_keyboard_set(struct predator_state *s, struct keyboard_state kb)
 		ret = effect_write(s, &kb);
 		if (ret < 0)
 			return ret;
+		if (kb.mode == 0) {
+			u64 color = ((u64)kb.red << 16) |
+				    ((u64)kb.green << 8) | (u64)kb.blue;
+
+			for (i = 0; i < 4; i++)
+				kb.colors[i] = color;
+			ret = write_zone_colors(s, kb.colors);
+			if (ret < 0)
+				return ret;
+		}
 	}
 	s->keyboard = kb;
 	s->keyboard_valid = true;

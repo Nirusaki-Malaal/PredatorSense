@@ -100,6 +100,19 @@ headerbar windowhandle {
     background: #101010;
     border: 1px solid #2a2a2a;
     border-radius: 14px;
+    padding: 4px;
+}
+
+.picker-popover entry,
+.picker-popover dropdown button {
+    padding: 4px 8px;
+    min-height: 24px;
+}
+
+.picker-popover button.swatch {
+    min-width: 22px;
+    min-height: 22px;
+    border-width: 2px;
 }
 
 .brand {

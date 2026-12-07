@@ -20,22 +20,6 @@ const SPEED_LEVELS: [(u32, &str); 5] = [
     (5, "Fastest (5)"),
 ];
 
-/// Saturated firmware-safe colours accepted across WMI Method 20 RGB effects.
-const EFFECT_PALETTE: [(&str, &str); 12] = [
-    ("Red", "ff0000"),
-    ("Orange", "ff6600"),
-    ("Amber", "ffaa00"),
-    ("Yellow", "ffff00"),
-    ("Lime", "80ff00"),
-    ("Green", "00ff00"),
-    ("Cyan", "00ffff"),
-    ("Sky", "0088ff"),
-    ("Blue", "0000ff"),
-    ("Purple", "8000ff"),
-    ("Magenta", "ff00ff"),
-    ("White", "ffffff"),
-];
-
 pub fn snap_brightness(pct: f64) -> f64 {
     let pct = pct.clamp(0.0, 100.0);
     if pct < 12.5 {
@@ -59,23 +43,6 @@ pub fn brightness_label(pct: f64) -> &'static str {
         75 => "L3",
         _ => "L4",
     }
-}
-
-pub fn snap_effect_color(rgb: [f64; 3]) -> [f64; 3] {
-    let mut best = [1.0, 0.0, 0.0];
-    let mut best_dist = f64::INFINITY;
-    for (_, hex) in EFFECT_PALETTE {
-        if let Some(cand) = lighting::parse_color(hex) {
-            let d = (rgb[0] - cand[0]).powi(2)
-                + (rgb[1] - cand[1]).powi(2)
-                + (rgb[2] - cand[2]).powi(2);
-            if d < best_dist {
-                best_dist = d;
-                best = cand;
-            }
-        }
-    }
-    best
 }
 
 pub fn hsv_to_rgb(h: f64, s: f64, v: f64) -> [f64; 3] {
@@ -119,6 +86,7 @@ type ColorCallback = Rc<dyn Fn([f64; 3])>;
 pub struct PopoverTarget<'a> {
     pub x: i32,
     pub y: i32,
+    pub area_width: i32,
     pub area_height: i32,
     pub heading: &'a str,
     pub rgb: [f64; 3],
@@ -126,7 +94,6 @@ pub struct PopoverTarget<'a> {
     pub speed: f64,
     pub direction: u32,
     pub allow_color: bool,
-    pub effect_palette: bool,
     pub show_speed: bool,
     pub show_direction: bool,
 }
@@ -166,8 +133,6 @@ pub struct KeyboardPopover {
     pub popover: gtk::Popover,
     title: gtk::Label,
     custom_color_box: gtk::Box,
-    effect_palette_box: gtk::Box,
-    effect_swatches: Vec<(gtk::Button, [f64; 3])>,
     sv_area: gtk::DrawingArea,
     hue_area: gtk::DrawingArea,
     hex_entry: gtk::Entry,
@@ -195,31 +160,44 @@ impl KeyboardPopover {
         popover.set_autohide(true);
         popover.add_css_class("picker-popover");
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        root.set_margin_top(8);
-        root.set_margin_bottom(8);
-        root.set_margin_start(8);
-        root.set_margin_end(8);
-        root.set_width_request(246);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        root.set_margin_top(6);
+        root.set_margin_bottom(6);
+        root.set_margin_start(6);
+        root.set_margin_end(6);
+        root.set_width_request(244);
 
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = gtk::Label::new(Some("Zone 1"));
         title.set_xalign(0.0);
+        title.set_hexpand(true);
         title.add_css_class("section-title");
-        root.append(&title);
+        let apply = client::compact_button("Apply", "object-select-symbolic");
+        apply.add_css_class("suggested-action");
+        let pop_weak = popover.downgrade();
+        apply.connect_clicked(move |_| {
+            on_apply();
+            if let Some(pop) = pop_weak.upgrade() {
+                pop.popdown();
+            }
+        });
+        header.append(&title);
+        header.append(&apply);
+        root.append(&header);
 
         let hsv = Rc::new(Cell::new((172.0_f64, 0.70_f64, 0.87_f64)));
         let syncing = Rc::new(Cell::new(false));
         let on_color: ColorCallback = Rc::new(on_color);
 
-        // Full 24-bit HSV picker + HEX entry (for Four-zone colours)
-        let custom_color_box = gtk::Box::new(gtk::Orientation::Vertical, 7);
+        // Full 24-bit HSV picker + HEX entry (for Four-zone colours & effects)
+        let custom_color_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let sv_area = gtk::DrawingArea::builder()
             .content_width(232)
-            .content_height(104)
+            .content_height(88)
             .build();
         let hue_area = gtk::DrawingArea::builder()
             .content_width(232)
-            .content_height(14)
+            .content_height(12)
             .build();
 
         let sv_hsv = hsv.clone();
@@ -453,7 +431,7 @@ impl KeyboardPopover {
             btn.add_css_class("swatch");
             btn.set_tooltip_text(Some(&format!("#{value}")));
             let rgb = lighting::parse_color(value).unwrap();
-            btn.set_child(Some(&swatch_dot(rgb, 20)));
+            btn.set_child(Some(&swatch_dot(rgb, 18)));
             let shsv = hsv.clone();
             let semit = emit_from_hsv.clone();
             btn.connect_clicked(move |_| {
@@ -469,46 +447,13 @@ impl KeyboardPopover {
         custom_color_box.append(&swatches);
         root.append(&custom_color_box);
 
-        // Hardware effect colour palette (discrete firmware-safe colours for RGB effects)
-        let effect_palette_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let pal_lbl = gtk::Label::new(Some("Effect colour"));
-        pal_lbl.add_css_class("muted");
-        pal_lbl.set_xalign(0.0);
-        effect_palette_box.append(&pal_lbl);
-        let pal_grid = gtk::Grid::builder()
-            .column_spacing(7)
-            .row_spacing(7)
-            .build();
-        let mut effect_swatches = Vec::new();
-        for (idx, (name, hex)) in EFFECT_PALETTE.iter().enumerate() {
-            let btn = gtk::Button::new();
-            btn.add_css_class("swatch");
-            btn.set_tooltip_text(Some(&format!("{name} (#{})", hex.to_uppercase())));
-            let rgb = lighting::parse_color(hex).unwrap();
-            btn.set_child(Some(&swatch_dot(rgb, 22)));
-            pal_grid.attach(&btn, (idx % 6) as i32, (idx / 6) as i32, 1, 1);
-            effect_swatches.push((btn, rgb));
-        }
-        let palette_group = Rc::new(effect_swatches.clone());
-        for (btn, rgb) in &effect_swatches {
-            let group = palette_group.clone();
-            let cb = on_color.clone();
-            let rgb = *rgb;
-            btn.connect_clicked(move |_| {
-                highlight_active(&group, rgb);
-                cb(rgb);
-            });
-        }
-        effect_palette_box.append(&pal_grid);
-        root.append(&effect_palette_box);
-
-        // Brightness: Off + 4 hardware levels
-        let bright_col = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let b_lbl = gtk::Label::new(Some("Brightness"));
+        // Brightness: Off + 4 hardware levels inline
+        let bright_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let b_lbl = gtk::Label::new(Some("Bright"));
         b_lbl.add_css_class("muted");
+        b_lbl.set_hexpand(true);
         b_lbl.set_xalign(0.0);
-        bright_col.append(&b_lbl);
-        let bright_row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        bright_row.append(&b_lbl);
         let mut brightness_buttons = Vec::new();
         for (label, value, tip) in BRIGHTNESS_LEVELS {
             let btn = gtk::Button::with_label(label);
@@ -531,17 +476,17 @@ impl KeyboardPopover {
                 }
             });
         }
-        bright_col.append(&bright_row);
-        root.append(&bright_col);
+        root.append(&bright_row);
 
-        // Speed (1-5) & direction row
+        // Speed (1-5) & direction rows inline
         let effect_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let speed_row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let speed_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let s_lbl = gtk::Label::new(Some("Speed"));
         s_lbl.add_css_class("muted");
+        s_lbl.set_hexpand(true);
         s_lbl.set_xalign(0.0);
         speed_row.append(&s_lbl);
-        let speed_pills = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let speed_pills = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let mut speed_buttons = Vec::new();
         for (level, tip) in SPEED_LEVELS {
             let btn = gtk::Button::with_label(&level.to_string());
@@ -585,28 +530,12 @@ impl KeyboardPopover {
             }
         });
 
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        footer.set_halign(gtk::Align::End);
-        let apply = client::compact_button("Apply", "object-select-symbolic");
-        apply.add_css_class("suggested-action");
-        let pop_weak = popover.downgrade();
-        apply.connect_clicked(move |_| {
-            on_apply();
-            if let Some(pop) = pop_weak.upgrade() {
-                pop.popdown();
-            }
-        });
-        footer.append(&apply);
-        root.append(&footer);
-
         popover.set_child(Some(&root));
 
         Self {
             popover,
             title,
             custom_color_box,
-            effect_palette_box,
-            effect_swatches,
             sv_area,
             hue_area,
             hex_entry,
@@ -625,14 +554,8 @@ impl KeyboardPopover {
         self.syncing.set(true);
         self.title.set_text(target.heading);
 
-        self.custom_color_box
-            .set_visible(target.allow_color && !target.effect_palette);
-        self.effect_palette_box
-            .set_visible(target.allow_color && target.effect_palette);
-
-        if target.effect_palette {
-            highlight_active(&self.effect_swatches, snap_effect_color(target.rgb));
-        } else {
+        self.custom_color_box.set_visible(target.allow_color);
+        if target.allow_color {
             self.hsv.set(rgb_to_hsv(target.rgb));
             self.hex_entry
                 .set_text(&lighting::hex(target.rgb).to_uppercase());
@@ -654,13 +577,22 @@ impl KeyboardPopover {
         self.direction.set_selected(target.direction.min(1));
         self.syncing.set(false);
 
-        self.popover
-            .set_position(if target.y >= target.area_height / 3 {
-                gtk::PositionType::Top
-            } else {
-                gtk::PositionType::Bottom
-            });
-        let rect = gtk::gdk::Rectangle::new(target.x, target.y, 1, 1);
+        let open_top = target.y >= target.area_height * 2 / 5;
+        self.popover.set_position(if open_top {
+            gtk::PositionType::Top
+        } else {
+            gtk::PositionType::Bottom
+        });
+        let half_w = 140;
+        let px = target
+            .x
+            .clamp(half_w, (target.area_width - half_w).max(half_w));
+        let py = if open_top {
+            target.y.max(80)
+        } else {
+            target.y.min((target.area_height - 80).max(0))
+        };
+        let rect = gtk::gdk::Rectangle::new(px, py, 1, 1);
         self.popover.set_pointing_to(Some(&rect));
         self.popover.popup();
     }
@@ -686,11 +618,10 @@ mod tests {
     }
 
     #[test]
-    fn snaps_hardware_brightness_and_effect_colors() {
+    fn snaps_hardware_brightness_levels() {
         assert_eq!(snap_brightness(95.0), 100.0);
         assert_eq!(snap_brightness(72.0), 75.0);
         assert_eq!(snap_brightness(5.0), 0.0);
         assert_eq!(brightness_label(50.0), "L2");
-        assert_eq!(snap_effect_color([0.9, 0.05, 0.05]), [1.0, 0.0, 0.0]);
     }
 }

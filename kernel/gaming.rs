@@ -270,6 +270,19 @@ fn effect_write(state: &State, keyboard: &KeyboardState) -> Result<()> {
     }
     Ok(())
 }
+fn write_zone_colors(state: &State, colors: &[u64; 4]) -> Result<()> {
+    for (index, color) in colors.iter().enumerate() {
+        let bytes = [
+            1u8 << index,
+            (color >> 16) as u8,
+            (color >> 8) as u8,
+            *color as u8,
+        ];
+        state.endpoints.procedure(GAMING, 6, &bytes)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn keyboard_set(state: &mut State, mut keyboard: KeyboardState) -> Result<()> {
     if !keyboard.valid() {
         return Err(-22);
@@ -284,15 +297,7 @@ pub(crate) fn keyboard_set(state: &mut State, mut keyboard: KeyboardState) -> Re
         static_mode.blue = 0;
         static_mode.brightness = keyboard.zone_brightness as u8;
         effect_write(state, &static_mode)?;
-        for (index, color) in keyboard.colors.iter().enumerate() {
-            let bytes = [
-                1u8 << index,
-                (color >> 16) as u8,
-                (color >> 8) as u8,
-                *color as u8,
-            ];
-            state.endpoints.procedure(GAMING, 6, &bytes)?;
-        }
+        write_zone_colors(state, &keyboard.colors)?;
     } else {
         match keyboard.mode {
             0 | 1 => {
@@ -314,6 +319,13 @@ pub(crate) fn keyboard_set(state: &mut State, mut keyboard: KeyboardState) -> Re
             _ => keyboard.direction = 0,
         }
         effect_write(state, &keyboard)?;
+        if keyboard.mode == 0 {
+            let color = ((keyboard.red as u64) << 16)
+                | ((keyboard.green as u64) << 8)
+                | (keyboard.blue as u64);
+            keyboard.colors = [color; 4];
+            write_zone_colors(state, &keyboard.colors)?;
+        }
     }
     // Cache the successful request, not a later firmware read. Readback is
     // unreliable while effects run and used to overwrite the saved mode.

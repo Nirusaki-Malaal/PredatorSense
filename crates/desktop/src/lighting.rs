@@ -74,7 +74,7 @@ impl Lighting {
     pub fn animated(&self) -> bool {
         self.playing && !self.zones && self.effect != 0
     }
-    pub fn color(&self, x: f64, y: f64, id: usize, seconds: f64) -> [f64; 3] {
+    pub fn color(&self, x: f64, y: f64, _id: usize, seconds: f64) -> [f64; 3] {
         let zone = ((x / 19.5 * 4.0) as usize).min(3);
         let time = seconds * (0.3 + self.speed * 0.16);
         let position = if self.reverse {
@@ -110,7 +110,8 @@ impl Lighting {
                     };
                 }
                 7 => {
-                    level *= 0.06 + 0.94 * (time * 2.8 + id as f64 * 2.399).sin().max(0.0).powi(12)
+                    let on = (time * 1.4).fract() < 0.5;
+                    level *= if on { 1.0 } else { 0.04 };
                 }
                 _ => {}
             }

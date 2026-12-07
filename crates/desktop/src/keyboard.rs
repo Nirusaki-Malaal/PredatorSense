@@ -1,9 +1,7 @@
 //! Four-zone lighting editor with interactive keyboard-anchored colour and effect popover.
 use crate::{
     client::{self, Client},
-    color_picker::{
-        brightness_label, snap_brightness, snap_effect_color, KeyboardPopover, PopoverTarget,
-    },
+    color_picker::{brightness_label, snap_brightness, KeyboardPopover, PopoverTarget},
     keyboard_preview,
     lighting::{self, Lighting},
 };
@@ -61,10 +59,7 @@ fn format_summary(state: &Lighting) -> String {
         let color = if matches!(state.effect, 2 | 3) {
             String::from(" · Firmware spectrum")
         } else {
-            format!(
-                " · #{}",
-                lighting::hex(snap_effect_color(state.colors[0])).to_uppercase()
-            )
+            format!(" · #{}", lighting::hex(state.colors[0]).to_uppercase())
         };
         format!("{effect}{speed} · {bright}{color}")
     }
@@ -99,7 +94,7 @@ fn apply_state(client: &Client, state: &Lighting) {
         let rgb = if matches!(effect, 2 | 3) {
             [0.0, 0.0, 0.0]
         } else {
-            snap_effect_color(state.colors[0])
+            state.colors[0]
         };
         (
             "four_zone_mode",
@@ -156,39 +151,40 @@ impl Keyboard {
         let popover_slot: Rc<OnceCell<KeyboardPopover>> = Rc::new(OnceCell::new());
         let popover_click = popover_slot.clone();
         let state_click = state.clone();
-        let preview = keyboard_preview::new(state.clone(), move |zone, x, y, area_height| {
-            let Some(popover) = popover_click.get() else {
-                return;
-            };
-            let current = *state_click.borrow();
-            let heading = if current.zones {
-                format!("Zone {zone}")
-            } else {
-                lighting::EFFECTS[current.effect as usize].to_string()
-            };
-            let rgb = if current.zones {
-                current.colors[zone - 1]
-            } else {
-                current.colors[0]
-            };
-            let allow_color = current.zones || !matches!(current.effect, 2 | 3);
-            let show_speed = !current.zones && current.effect >= 2;
-            let show_direction = !current.zones && matches!(current.effect, 3 | 4);
-            popover.open_at(PopoverTarget {
-                x,
-                y,
-                area_height,
-                heading: &heading,
-                rgb,
-                brightness: current.brightness * 100.0,
-                speed: current.speed,
-                direction: u32::from(current.reverse),
-                allow_color,
-                effect_palette: !current.zones,
-                show_speed,
-                show_direction,
+        let preview =
+            keyboard_preview::new(state.clone(), move |zone, x, y, area_width, area_height| {
+                let Some(popover) = popover_click.get() else {
+                    return;
+                };
+                let current = *state_click.borrow();
+                let heading = if current.zones {
+                    format!("Zone {zone}")
+                } else {
+                    lighting::EFFECTS[current.effect as usize].to_string()
+                };
+                let rgb = if current.zones {
+                    current.colors[zone - 1]
+                } else {
+                    current.colors[0]
+                };
+                let allow_color = current.zones || !matches!(current.effect, 2 | 3);
+                let show_speed = !current.zones && current.effect >= 2;
+                let show_direction = !current.zones && matches!(current.effect, 3 | 4);
+                popover.open_at(PopoverTarget {
+                    x,
+                    y,
+                    area_width,
+                    area_height,
+                    heading: &heading,
+                    rgb,
+                    brightness: current.brightness * 100.0,
+                    speed: current.speed,
+                    direction: u32::from(current.reverse),
+                    allow_color,
+                    show_speed,
+                    show_direction,
+                });
             });
-        });
 
         let refresh_preview = {
             let weak_preview = preview.downgrade();
